@@ -45,7 +45,17 @@ export async function GET() {
     WHERE (${targetEmpId}::bigint IS NULL OR c.employee_id = ${targetEmpId}::bigint)
     ORDER BY c.requested_at DESC
   `;
-  return NextResponse.json(jsonSafe({ rows, userRole: g.session!.user.role }));
+
+  const repayments = await sql`
+    SELECT r.id, r.cash_advance_id, r.payroll_item_id, r.amount,
+           to_char(r.created_at AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI') AS paid_at_wib
+    FROM cash_advance_repayments r
+    JOIN cash_advances c ON c.id = r.cash_advance_id
+    WHERE (${targetEmpId}::bigint IS NULL OR c.employee_id = ${targetEmpId}::bigint)
+    ORDER BY r.created_at ASC, r.id ASC
+  `;
+
+  return NextResponse.json(jsonSafe({ rows, repayments, userRole: g.session!.user.role }));
 }
 
 export async function POST(req: Request) {

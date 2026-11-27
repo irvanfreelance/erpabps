@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Wallet, Check, X, Edit3, Plus } from "lucide-react";
+import { Wallet, Check, X, Edit3, Plus, History } from "lucide-react";
 import { DataTable, type Column } from "@/components/data-table/data-table";
 import { Modal } from "@/components/hrd/modal";
 import { btnPrimary, btnSecondary } from "@/components/ui/button";
@@ -26,17 +27,36 @@ export type CashAdvanceRow = {
   screened_by_name: string | null;
 };
 
+export type EmployeeOption = {
+  id: string;
+  full_name: string;
+  employee_number: string | null;
+};
+
+export type CashAdvanceRepaymentRow = {
+  id: string;
+  cash_advance_id: string;
+  payroll_item_id: string | null;
+  amount: string;
+  paid_at_wib: string;
+};
+
 export function CashAdvancesManager({
   rows = [],
+  repayments = [],
   userRole = "subordinat",
   canScreen = false,
+  employees = [],
 }: {
   rows: CashAdvanceRow[];
+  repayments?: CashAdvanceRepaymentRow[];
   userRole: string;
   canScreen?: boolean;
+  employees?: EmployeeOption[];
 }) {
   const router = useRouter();
   const [openModal, setOpenModal] = useState(false);
+  const [employeeId, setEmployeeId] = useState("");
   const [amount, setAmount] = useState("");
   const [installmentCount, setInstallmentCount] = useState("1");
   const [notes, setNotes] = useState("");
@@ -71,6 +91,7 @@ export function CashAdvancesManager({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(userRole === "superadmin" && employeeId ? { employeeId } : {}),
           amount: numAmount,
           installmentCount: numCount,
           installmentAmount: estPerMonth,
@@ -86,6 +107,7 @@ export function CashAdvancesManager({
 
       toast.success("Pengajuan kasbon berhasil dikirim ke Superadmin HR!");
       setOpenModal(false);
+      setEmployeeId("");
       setAmount("");
       setInstallmentCount("1");
       setNotes("");
@@ -277,6 +299,22 @@ export function CashAdvancesManager({
           },
         ] as Column<CashAdvanceRow>[])
       : []),
+    {
+      key: "history",
+      label: "Histori",
+      render: (r: CashAdvanceRow) => {
+        const count = repayments.filter((rep) => rep.cash_advance_id === r.id).length;
+        return (
+          <Link
+            href={`/cash-advances/${r.id}`}
+            className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-700 hover:bg-gray-50"
+          >
+            <History className="h-3 w-3" />
+            {count}x
+          </Link>
+        );
+      },
+    },
   ];
 
   return (
@@ -303,6 +341,24 @@ export function CashAdvancesManager({
           onClose={() => setOpenModal(false)}
         >
           <form onSubmit={handleApply} className="space-y-4 text-[13px]">
+            {userRole === "superadmin" && (
+              <div>
+                <label className="block text-[12px] font-semibold text-gray-700 mb-1">Pilih Karyawan</label>
+                <select
+                  className="w-full min-h-11 rounded-xl border border-gray-300 px-3 text-[13px] bg-white focus:outline-none focus:border-[var(--primary)]"
+                  value={employeeId}
+                  onChange={(e) => setEmployeeId(e.target.value)}
+                  required
+                >
+                  <option value="">-- Pilih Karyawan --</option>
+                  {employees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.full_name}{emp.employee_number ? ` (${emp.employee_number})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div>
               <label className="block text-[12px] font-semibold text-gray-700 mb-1">Nominal Kasbon (Rp)</label>
               <input
