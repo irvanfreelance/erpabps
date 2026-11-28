@@ -92,6 +92,8 @@ export function DataTable<T extends { id?: string | number }>({
   selectedIds,
   onSelectionChange,
   exportFilename = "data",
+  rowClassName,
+  beforePageChange,
 }: {
   columns: Column<T>[];
   data: T[];
@@ -100,6 +102,8 @@ export function DataTable<T extends { id?: string | number }>({
   selectedIds?: string[];
   onSelectionChange?: (ids: string[]) => void;
   exportFilename?: string;
+  rowClassName?: (row: T) => string;
+  beforePageChange?: () => boolean;
 }) {
   const [sortKey, setSortKey] = useState<string | null>(null);
   const [dir, setDir] = useState<"asc" | "desc">("asc");
@@ -167,7 +171,10 @@ export function DataTable<T extends { id?: string | number }>({
   const colSpan = visibleColumns.length + 1 + (selectable ? 1 : 0);
 
   function goto(p: number) {
-    setPage(Math.max(1, Math.min(pageCount, p)));
+    const next = Math.max(1, Math.min(pageCount, p));
+    if (next === safePage) return;
+    if (beforePageChange && !beforePageChange()) return;
+    setPage(next);
   }
 
   async function exportExcel() {
@@ -189,6 +196,7 @@ export function DataTable<T extends { id?: string | number }>({
           value={term}
           onChange={(e) => {
             setTerm(e.target.value);
+            if (safePage !== 1 && beforePageChange && !beforePageChange()) return;
             setPage(1);
           }}
         />
@@ -222,6 +230,7 @@ export function DataTable<T extends { id?: string | number }>({
             value={String(pageSize)}
             options={PAGE_SIZES.map((n) => ({ value: String(n), label: String(n) }))}
             onChange={(v) => {
+              if (safePage !== 1 && beforePageChange && !beforePageChange()) return;
               setPageSize(Number(v));
               setPage(1);
             }}
@@ -270,9 +279,24 @@ export function DataTable<T extends { id?: string | number }>({
                 key={id}
                 type={onRow ? "button" : undefined}
                 onClick={() => onRow?.(row)}
-                className="block w-full rounded-xl bg-[#f8f9fa] p-3 text-left"
+                className={`block w-full rounded-xl p-3 text-left ${rowClassName?.(row) || "bg-[#f8f9fa]"}`}
               >
                 <div className="flex items-start gap-2">
+                  {selectable && (
+                    <input
+                      type="checkbox"
+                      className="mt-1 h-4 w-4"
+                      aria-label="Pilih baris"
+                      checked={checked.has(id)}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => {
+                        const next = new Set(checked);
+                        if (e.target.checked) next.add(id);
+                        else next.delete(id);
+                        updateChecked(next);
+                      }}
+                    />
+                  )}
                   <span className="mt-0.5 shrink-0 text-[11px] font-bold text-[#888]">{start + i + 1}.</span>
                   <div className="min-w-0 text-[14px] font-normal text-[#5c5c5c]">
                     {titleCol ? cellText(titleCol, row) : null}
@@ -411,6 +435,7 @@ export function DataTable<T extends { id?: string | number }>({
                       ...(c.sticky === "right" ? { right: offsets.right.get(c.key) } : {}),
                     }}
                     onClick={() => {
+                      if (safePage !== 1 && beforePageChange && !beforePageChange()) return;
                       setSortKey(c.key);
                       setDir((d) => (sortKey === c.key && d === "asc" ? "desc" : "asc"));
                       setPage(1);
@@ -434,7 +459,7 @@ export function DataTable<T extends { id?: string | number }>({
                       if ((e.target as HTMLElement).closest("button, a")) return;
                       onRow?.(row);
                     }}
-                    className={`group border-b border-[#f0f0f0] ${onRow ? "cursor-pointer hover:bg-[#f6fffe]" : ""}`}
+                    className={`group border-b border-[#f0f0f0] ${rowClassName?.(row) ?? ""} ${onRow ? "cursor-pointer hover:bg-[#f6fffe]" : ""}`}
                   >
                     <td className="w-10 px-2.5 py-2" />
                     {selectable && (

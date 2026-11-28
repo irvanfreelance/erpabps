@@ -4,6 +4,7 @@ import { guard, zodError } from "@/lib/api/guard";
 import { getDb } from "@/lib/db";
 import { logAudit } from "@/lib/db/audit";
 import { actorUserId } from "@/lib/hrd/actor";
+import { CorrectionError, saveAttendanceCorrections } from "@/lib/hrd/attendance-correction";
 import { ownEmployeeId, visibleEmployeeIds } from "@/lib/hrd/scope";
 import { resolveSetting } from "@/lib/hrd/settings";
 import { calculateLateMinutes, getWibParts, parseTimeToSeconds } from "@/lib/utils/date-wib";
@@ -89,32 +90,23 @@ export async function POST(req: Request) {
     const sql = getDb();
     const actor = await actorUserId(sql, g.session!.user);
     if (!actor) return NextResponse.json({ error: "Superadmin belum di-seed" }, { status: 400 });
-    const rows = await sql`
-      INSERT INTO attendances (
-        employee_id, attendance_date, clock_in_at, clock_out_at,
-        status, clock_in_status, backdate_reason, recorded_by, late_minutes
-      ) VALUES (
-        ${parsed.data.employeeId}::bigint, ${parsed.data.attendanceDate}::date,
-        ${parsed.data.clockInAt}::timestamptz, ${parsed.data.clockOutAt ?? null}::timestamptz,
-        'present', 'hr_backdate', ${parsed.data.reason}, ${actor}::bigint, 0
-      )
-      ON CONFLICT (employee_id, attendance_date) DO UPDATE SET
-        clock_in_at = EXCLUDED.clock_in_at,
-        clock_out_at = EXCLUDED.clock_out_at,
-        clock_in_status = 'hr_backdate',
-        backdate_reason = EXCLUDED.backdate_reason,
-        recorded_by = EXCLUDED.recorded_by,
-        updated_at = now()
-      RETURNING id
-    `;
-    await logAudit({
-      userId: g.session!.user.id,
-      action: "backdate",
-      entityType: "attendance",
-      entityId: String((rows[0] as { id: string }).id),
-      valueAfter: { reason: parsed.data.reason },
-    });
-    return NextResponse.json(jsonSafe(rows[0]));
+    try {
+      const saved = await saveAttendanceCorrections(sql, actor, parsed.data.reason.trim(), [
+        {
+          employeeId: parsed.data.employeeId,
+          attendanceDate: parsed.data.attendanceDate,
+          clockInAt: parsed.data.clockInAt,
+          clockOutAt: parsed.data.clockOutAt ?? null,
+        },
+      ]);
+      return NextResponse.json(jsonSafe({ id: saved[0]?.id, lateMinutes: saved[0]?.lateMinutes ?? 0 }));
+    } catch (err) {
+      if (err instanceof CorrectionError) {
+        return NextResponse.json({ error: err.message }, { status: err.status });
+      }
+      console.error("backdate attendance failed", err);
+      return NextResponse.json({ error: "Koreksi gagal disimpan" }, { status: 500 });
+    }
   }
 
   const g = await guard("attendances.clock", "create");
