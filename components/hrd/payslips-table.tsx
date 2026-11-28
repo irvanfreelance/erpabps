@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { Download, Loader2, Eye } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Download, Filter, Loader2, Eye, RotateCcw } from "lucide-react";
 import { exportPayslipPdf, PayslipItem, PayslipDetail } from "@/lib/utils/export-payslip-pdf";
 import { toast } from "sonner";
 import { DataTable, type Column } from "@/components/data-table/data-table";
@@ -12,6 +12,45 @@ import { btnPrimary, btnSecondary } from "@/components/ui/button";
 export function PayslipsTable({ rows }: { rows: PayslipItem[] }) {
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const [selectedSlip, setSelectedSlip] = useState<{ item: PayslipItem; details: PayslipDetail[] } | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [filterPayGroup, setFilterPayGroup] = useState("");
+  const [filterPosition, setFilterPosition] = useState("");
+  const [filterStartDate, setFilterStartDate] = useState("");
+  const [filterEndDate, setFilterEndDate] = useState("");
+  const [filterLate, setFilterLate] = useState("");
+
+  const payGroupOptions = useMemo(
+    () => Array.from(new Set(rows.map((r) => r.pay_group_name).filter((v): v is string => Boolean(v)))).sort(),
+    [rows],
+  );
+  const positionOptions = useMemo(
+    () => Array.from(new Set(rows.map((r) => r.position_name).filter((v): v is string => Boolean(v)))).sort(),
+    [rows],
+  );
+
+  const filteredRows = useMemo(() => {
+    return rows.filter((row) => {
+      if (filterPayGroup && row.pay_group_name !== filterPayGroup) return false;
+      if (filterPosition && row.position_name !== filterPosition) return false;
+      const startIso = String(row.period_start).slice(0, 10);
+      const endIso = String(row.period_end).slice(0, 10);
+      if (filterStartDate && endIso < filterStartDate) return false;
+      if (filterEndDate && startIso > filterEndDate) return false;
+      if (filterLate === "late" && Number(row.late_minutes || 0) <= 0) return false;
+      if (filterLate === "on_time" && Number(row.late_minutes || 0) > 0) return false;
+      return true;
+    });
+  }, [rows, filterPayGroup, filterPosition, filterStartDate, filterEndDate, filterLate]);
+
+  const activeFilterCount = [filterPayGroup, filterPosition, filterStartDate, filterEndDate, filterLate].filter(Boolean).length;
+
+  const resetFilters = () => {
+    setFilterPayGroup("");
+    setFilterPosition("");
+    setFilterStartDate("");
+    setFilterEndDate("");
+    setFilterLate("");
+  };
 
   async function handleDownloadPdf(item: PayslipItem) {
     try {
@@ -155,7 +194,98 @@ export function PayslipsTable({ rows }: { rows: PayslipItem[] }) {
 
   return (
     <div className="space-y-4">
-      <DataTable data={rows} columns={columns} exportFilename="slip-gaji" />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setShowAdvanced((v) => !v)}
+          className={`${btnSecondary} inline-flex items-center gap-2 text-[13px]`}
+        >
+          <Filter className="h-4 w-4" />
+          Filter Lanjutan
+          {activeFilterCount > 0 && (
+            <span className="rounded-full bg-[var(--primary)] px-1.5 py-0.5 text-[11px] font-semibold text-white">
+              {activeFilterCount}
+            </span>
+          )}
+        </button>
+        {activeFilterCount > 0 && (
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="inline-flex items-center gap-1.5 text-[12px] font-medium text-gray-600 hover:text-gray-900"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset Filter
+          </button>
+        )}
+      </div>
+
+      {showAdvanced && (
+        <div className="grid gap-3 rounded-xl border border-gray-200 bg-gray-50/70 p-4 sm:grid-cols-2 lg:grid-cols-5">
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-gray-600">Kelompok Gaji</label>
+            <select
+              value={filterPayGroup}
+              onChange={(e) => setFilterPayGroup(e.target.value)}
+              className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-[13px] focus:border-[var(--primary)] focus:outline-none"
+            >
+              <option value="">Semua Kelompok</option>
+              {payGroupOptions.map((pg) => (
+                <option key={pg} value={pg}>
+                  {pg}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-gray-600">Jabatan</label>
+            <select
+              value={filterPosition}
+              onChange={(e) => setFilterPosition(e.target.value)}
+              className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-[13px] focus:border-[var(--primary)] focus:outline-none"
+            >
+              <option value="">Semua Jabatan</option>
+              {positionOptions.map((pos) => (
+                <option key={pos} value={pos}>
+                  {pos}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-gray-600">Periode Mulai (&gt;=)</label>
+            <input
+              type="date"
+              value={filterStartDate}
+              onChange={(e) => setFilterStartDate(e.target.value)}
+              className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-[13px] focus:border-[var(--primary)] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-gray-600">Periode Selesai (&lt;=)</label>
+            <input
+              type="date"
+              value={filterEndDate}
+              onChange={(e) => setFilterEndDate(e.target.value)}
+              className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-[13px] focus:border-[var(--primary)] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-gray-600">Status Telat</label>
+            <select
+              value={filterLate}
+              onChange={(e) => setFilterLate(e.target.value)}
+              className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-[13px] focus:border-[var(--primary)] focus:outline-none"
+            >
+              <option value="">Semua</option>
+              <option value="late">Ada Telat (&gt; 0 mnt)</option>
+              <option value="on_time">Tanpa Telat (0 mnt)</option>
+            </select>
+          </div>
+        </div>
+      )}
+
+      <DataTable data={filteredRows} columns={columns} exportFilename="slip-gaji" />
       {selectedSlip && (
         <Modal
           title={`Rincian Slip Gaji — ${selectedSlip.item.full_name}`}
