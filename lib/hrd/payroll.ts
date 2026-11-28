@@ -255,17 +255,6 @@ export async function calculateRun(sql: SqlClient, runId: string, actorId: strin
       details.push({ code: "UPAH_HARIAN", amount: baseDaily, qty: attendedDays, rate: dailyRate });
       earnings += baseDaily;
 
-      const shortfallDed = Math.round((dapurShortfallHours / 8) * dailyRate);
-      if (shortfallDed > 0) {
-        details.push({
-          code: "POT_JAM_KURANG",
-          amount: -shortfallDed,
-          qty: Number(dapurShortfallHours.toFixed(2)),
-          rate: Math.round(dailyRate / 8),
-        });
-        deductions += shortfallDed;
-      }
-
       const dapurOtRate = 10000;
       const dapurOtTotal = Math.round(dapurOvertimeHours * dapurOtRate);
       if (dapurOtTotal > 0) {
