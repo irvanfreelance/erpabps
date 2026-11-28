@@ -18,14 +18,54 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
   `;
   if (!run[0]) return NextResponse.json({ error: "Tidak ditemukan" }, { status: 404 });
   const items = await sql`
-    SELECT i.id, i.employee_id, e.full_name, i.payable_minutes, i.late_minutes, i.earnings_total, i.deduction_total, i.net_pay
+    SELECT i.id, i.employee_id, e.full_name, e.daily_rate, i.payable_minutes, i.late_minutes, i.earnings_total, i.deduction_total, i.net_pay
     FROM payroll_items i
     JOIN employees e ON e.id = i.employee_id
     WHERE i.payroll_run_id = ${id}::bigint
       AND (${ids}::bigint[] IS NULL OR i.employee_id = ANY(${ids}::bigint[]))
     ORDER BY e.full_name
   `;
-  return NextResponse.json(jsonSafe({ run: run[0], items }));
+
+  const runRow = run[0] as { pay_frequency: string; period_start: string; period_end: string; pay_group_id: string };
+  let itemDetails: { payroll_item_id: string; component_code: string; quantity: string; unit_rate: string; amount: string }[] = [];
+  let dailyLogs: {
+    attendance_date: string;
+    employee_id: string;
+    full_name: string;
+    daily_rate: string | null;
+    clock_in_wib: string | null;
+    clock_out_wib: string | null;
+    payable_minutes: number;
+    clock_in_at: string | null;
+    clock_out_at: string | null;
+  }[] = [];
+
+  if (runRow.pay_frequency === "weekly") {
+    itemDetails = (await sql`
+      SELECT d.payroll_item_id, d.component_code, d.quantity, d.unit_rate, d.amount
+      FROM payroll_item_details d
+      JOIN payroll_items i ON i.id = d.payroll_item_id
+      WHERE i.payroll_run_id = ${id}::bigint
+    `) as typeof itemDetails;
+
+    dailyLogs = (await sql`
+      SELECT to_char(a.attendance_date, 'YYYY-MM-DD') AS attendance_date,
+             a.employee_id, e.full_name, e.daily_rate,
+             to_char(a.clock_in_at AT TIME ZONE 'Asia/Jakarta', 'HH24:MI') AS clock_in_wib,
+             to_char(a.clock_out_at AT TIME ZONE 'Asia/Jakarta', 'HH24:MI') AS clock_out_wib,
+             a.payable_minutes, a.clock_in_at, a.clock_out_at
+      FROM attendances a
+      JOIN employees e ON e.id = a.employee_id
+      WHERE e.pay_group_id = ${runRow.pay_group_id}::bigint
+        AND e.deleted_at IS NULL
+        AND e.in_payroll = TRUE
+        AND a.attendance_date BETWEEN ${runRow.period_start}::date AND ${runRow.period_end}::date
+        AND (${ids}::bigint[] IS NULL OR a.employee_id = ANY(${ids}::bigint[]))
+      ORDER BY e.full_name ASC, a.attendance_date ASC
+    `) as typeof dailyLogs;
+  }
+
+  return NextResponse.json(jsonSafe({ run: run[0], items, itemDetails, dailyLogs }));
 }
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {

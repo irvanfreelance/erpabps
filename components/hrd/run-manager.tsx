@@ -53,6 +53,68 @@ export function RunManager({
   const [addCode, setAddCode] = useState("BONUS_MANUAL");
   const [addAmount, setAddAmount] = useState("");
   const [dedCode, setDedCode] = useState("KASBON");
+  const [kasbonModalOpen, setKasbonModalOpen] = useState(false);
+  const [kasbonLoading, setKasbonLoading] = useState(false);
+  const [kasbonInfo, setKasbonInfo] = useState<{
+    advance: { id: string; amount: string; remaining_amount: string; installment_count: number; installment_amount: string; override_installment_amount: string | null } | null;
+    repayments: { id: string; cash_advance_id: string; payroll_item_id: string | null; amount: string; paid_at_wib: string }[];
+  }>({ advance: null, repayments: [] });
+  const [kasbonSlots, setKasbonSlots] = useState<Record<number, { checked: boolean; amount: number }>>({});
+  const [savingKasbon, setSavingKasbon] = useState(false);
+
+  async function openKasbonModal(employeeId: string) {
+    setKasbonModalOpen(true);
+    setKasbonLoading(true);
+    try {
+      const res = await fetch("/api/cash-advances");
+      const json = await res.json().catch(() => ({}));
+      const rows = (json.rows ?? []) as { id: string; employee_id: string; amount: string; remaining_amount: string; installment_count: number; installment_amount: string; override_installment_amount: string | null; screening_status: string }[];
+      const adv = rows.find((r) => String(r.employee_id) === String(employeeId) && r.screening_status === "passed") ?? rows.find((r) => String(r.employee_id) === String(employeeId)) ?? null;
+      const reps = ((json.repayments ?? []) as { id: string; cash_advance_id: string; payroll_item_id: string | null; amount: string; paid_at_wib: string }[])
+        .filter((rep) => adv && String(rep.cash_advance_id) === String(adv.id));
+      setKasbonInfo({ advance: adv, repayments: reps });
+      if (adv) {
+        const totalSlots = Math.max(adv.installment_count, reps.length);
+        const nextNominal = Number(adv.override_installment_amount ?? adv.installment_amount);
+        const remainingSlots = Number(adv.remaining_amount) > 0 ? Math.max(0, totalSlots - reps.length) : 0;
+        const init: Record<number, { checked: boolean; amount: number }> = {};
+        for (let i = 0; i < remainingSlots; i++) {
+          init[i] = { checked: i === 0, amount: nextNominal };
+        }
+        setKasbonSlots(init);
+      }
+    } finally {
+      setKasbonLoading(false);
+    }
+  }
+
+  async function applyKasbonToPayroll() {
+    if (!selectedItem) return;
+    const total = Object.values(kasbonSlots).reduce((acc, s) => (s.checked ? acc + Math.max(0, Number(s.amount) || 0) : acc), 0);
+    setSavingKasbon(true);
+    try {
+      const existing = details.find((d) => d.component_code === "KASBON");
+      const res = await fetch(`/api/payroll-items/${selectedItem.id}`, {
+        method: existing ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          existing
+            ? { detailId: existing.id, componentCode: "KASBON", amount: -total }
+            : { componentCode: "KASBON", amount: -total },
+        ),
+      });
+      if (!res.ok) {
+        toast.error("Gagal menerapkan potongan kasbon");
+        return;
+      }
+      toast.success(`Potongan KASBON diterapkan: ${formatRupiah(total)}`);
+      await openDetailModal(selectedItem);
+      setKasbonModalOpen(false);
+      router.refresh();
+    } finally {
+      setSavingKasbon(false);
+    }
+  }
   const [dedAmount, setDedAmount] = useState("");
   const [editingDetailId, setEditingDetailId] = useState<string | null>(null);
   const [editAmount, setEditAmount] = useState("");
@@ -469,7 +531,18 @@ export function RunManager({
   return (
                               <tr key={d.id} className="hover:bg-gray-50/70">
                                 <td className="p-1.5 font-medium text-gray-800">
-                                  <div>{d.component_code}</div>
+                                  <div className="flex items-center gap-1.5">
+                                    <span>{d.component_code}</span>
+                                    {d.component_code === "KASBON" && selectedItem && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openKasbonModal(selectedItem.employee_id)}
+                                        className="text-[10px] font-semibold text-[var(--primary)] hover:underline"
+                                      >
+                                        Lihat Jadwal Cicilan
+                                      </button>
+                                    )}
+                                  </div>
                                   <div className="flex items-center gap-1 text-[10px] text-gray-400">
                                     {d.source_ref === "manual_override" ? (
                                       <span className="rounded bg-amber-100 px-1 py-0.2 font-semibold text-amber-800">
@@ -785,6 +858,152 @@ export function RunManager({
               </>
             )}
           </div>
+        </Modal>
+      )}
+
+      {kasbonModalOpen && selectedItem && (
+        <Modal
+          title={`Jadwal Cicilan Kasbon — ${selectedItem.full_name}`}
+          onClose={() => setKasbonModalOpen(false)}
+          maxWidth="sm:max-w-2xl"
+        >
+          {kasbonLoading ? (
+            <div className="py-6 text-center text-[13px] text-gray-500">Memuat jadwal cicilan...</div>
+          ) : !kasbonInfo.advance ? (
+            <div className="py-6 text-center text-[13px] text-gray-500">Data kasbon tidak ditemukan.</div>
+          ) : (
+            <div className="space-y-3 text-[13px]">
+              <div className="grid grid-cols-3 gap-2 rounded-xl bg-gray-50 p-3 text-[12px]">
+                <div>
+                  <div className="text-gray-500">Total Kasbon</div>
+                  <div className="font-bold text-gray-900">{formatRupiah(Number(kasbonInfo.advance.amount))}</div>
+                </div>
+                <div>
+                  <div className="text-gray-500">Terbayar</div>
+                  <div className="font-bold text-emerald-700">
+                    {formatRupiah(Number(kasbonInfo.advance.amount) - Number(kasbonInfo.advance.remaining_amount))}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-gray-500">Sisa</div>
+                  <div className="font-bold text-amber-700">{formatRupiah(Number(kasbonInfo.advance.remaining_amount))}</div>
+                </div>
+              </div>
+              {(() => {
+                const adv = kasbonInfo.advance!;
+                const items = kasbonInfo.repayments;
+                const totalSlots = Math.max(adv.installment_count, items.length);
+                const nextNominal = Number(adv.override_installment_amount ?? adv.installment_amount);
+                const remainingSlots = Number(adv.remaining_amount) > 0 ? Math.max(0, totalSlots - items.length) : 0;
+                return (
+                  <div className="space-y-3">
+                    <div className="max-h-72 overflow-y-auto rounded-xl border border-gray-200">
+                      <table className="w-full text-left text-[12px]">
+                        <thead className="sticky top-0 bg-gray-50 text-gray-600">
+                          <tr>
+                            {isSuperadmin && !frozen && <th className="px-3 py-2 font-semibold w-10">Pilih</th>}
+                            <th className="px-3 py-2 font-semibold">Ke-</th>
+                            <th className="px-3 py-2 font-semibold">Status</th>
+                            <th className="px-3 py-2 font-semibold">Tanggal</th>
+                            <th className="px-3 py-2 font-semibold">Nominal</th>
+                            <th className="px-3 py-2 font-semibold">Sumber</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-100">
+                          {items.map((rep, idx) => (
+                            <tr key={rep.id}>
+                              {isSuperadmin && !frozen && <td className="px-3 py-2 text-gray-300">-</td>}
+                              <td className="px-3 py-2 text-gray-600">{idx + 1}</td>
+                              <td className="px-3 py-2">
+                                <span className="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                                  Sudah Terpotong
+                                </span>
+                              </td>
+                              <td className="px-3 py-2 text-gray-600">{rep.paid_at_wib}</td>
+                              <td className="px-3 py-2 font-semibold text-gray-900">{formatRupiah(Number(rep.amount))}</td>
+                              <td className="px-3 py-2 text-gray-500">{rep.payroll_item_id ? "Payroll" : "Riwayat Sebelumnya"}</td>
+                            </tr>
+                          ))}
+                          {Array.from({ length: remainingSlots }).map((_, idx) => {
+                            const slot = kasbonSlots[idx] ?? { checked: false, amount: nextNominal };
+                            return (
+                              <tr key={`pending-${idx}`} className={slot.checked ? "bg-amber-50/40" : "bg-gray-50/40"}>
+                                {isSuperadmin && !frozen && (
+                                  <td className="px-3 py-2">
+                                    <input
+                                      type="checkbox"
+                                      checked={slot.checked}
+                                      onChange={(e) =>
+                                        setKasbonSlots((prev) => ({
+                                          ...prev,
+                                          [idx]: { ...slot, checked: e.target.checked },
+                                        }))
+                                      }
+                                      className="h-4 w-4 rounded border-gray-300 accent-[var(--primary)]"
+                                    />
+                                  </td>
+                                )}
+                                <td className="px-3 py-2 text-gray-500">{items.length + idx + 1}</td>
+                                <td className="px-3 py-2">
+                                  <span className="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700">
+                                    Belum Terpotong
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2 text-gray-400">-</td>
+                                <td className="px-3 py-2">
+                                  {isSuperadmin && !frozen ? (
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step={1000}
+                                      value={slot.amount}
+                                      onChange={(e) =>
+                                        setKasbonSlots((prev) => ({
+                                          ...prev,
+                                          [idx]: { ...slot, amount: Number(e.target.value) || 0 },
+                                        }))
+                                      }
+                                      className="w-28 rounded-lg border border-gray-300 px-2 py-1 text-[12px] font-semibold text-gray-800"
+                                    />
+                                  ) : (
+                                    <span className="font-medium text-gray-500">{formatRupiah(nextNominal)}</span>
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 text-gray-400">Menunggu Payroll</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    {isSuperadmin && !frozen && (
+                      <div className="flex items-center justify-between rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5">
+                        <div className="text-[12px] text-gray-600">
+                          Potongan masuk payroll ini:{" "}
+                          <strong className="text-[14px] text-rose-600">
+                            {formatRupiah(
+                              Object.values(kasbonSlots).reduce(
+                                (acc, s) => (s.checked ? acc + Math.max(0, Number(s.amount) || 0) : acc),
+                                0,
+                              ),
+                            )}
+                          </strong>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={applyKasbonToPayroll}
+                          disabled={savingKasbon}
+                          className="rounded-xl bg-[var(--primary)] px-3.5 py-1.5 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                        >
+                          {savingKasbon ? "Menyimpan..." : "Terapkan ke Payroll"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+          )}
         </Modal>
       )}
     </div>

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { GET as getRun } from "@/app/api/payroll-runs/[id]/route";
+import { DapurPayrollViews, type DapurDailyLog, type DapurItemDetail, type DapurRunItem } from "@/components/hrd/dapur-payroll-views";
 import { RunManager, RunItem } from "@/components/hrd/run-manager";
 import { fromRoute, internalRequest } from "@/lib/api/from-route";
 import { getServerSession } from "@/lib/auth/session";
@@ -13,8 +14,10 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
   const isSuperadmin = session?.user.role === "superadmin";
 
   const data = await fromRoute<{
-    run: { id: string; status: string; period_start: string; period_end: string; pay_group_name: string };
-    items: RunItem[];
+    run: { id: string; status: string; period_start: string; period_end: string; pay_group_name: string; pay_frequency: string };
+    items: (RunItem & DapurRunItem)[];
+    itemDetails?: DapurItemDetail[];
+    dailyLogs?: DapurDailyLog[];
   }>(await getRun(internalRequest(`/api/payroll-runs/${id}`), { params: Promise.resolve({ id }) }));
 
   return (
@@ -52,6 +55,16 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
         items={data.items}
         isSuperadmin={isSuperadmin}
       />
+
+      {data.run.pay_frequency === "weekly" && (
+        <DapurPayrollViews
+          periodStart={data.run.period_start}
+          periodEnd={data.run.period_end}
+          items={data.items}
+          itemDetails={data.itemDetails ?? []}
+          dailyLogs={data.dailyLogs ?? []}
+        />
+      )}
     </div>
   );
 }

@@ -118,26 +118,37 @@ export async function calculateRun(sql: SqlClient, runId: string, actorId: strin
       dow: number;
     }[];
 
+    const isDapurWeekly = run.pay_frequency === "weekly" && Number(emp.daily_rate ?? 0) > 0;
     let lateMinutes = 0;
     let payableMinutes = 0;
     let holidayWorkDays = 0;
     let attendedDays = 0;
+    let dapurShortfallHours = 0;
+    let dapurOvertimeHours = 0;
     for (const row of att) {
       const backup = row.shift_kind === "backup";
-      lateMinutes += backup || lateMode === "none" ? 0 : Number(row.late_minutes ?? 0);
+      let dayMinutes = 0;
       if (Number(row.payable_minutes ?? 0) > 0) {
-        payableMinutes += Number(row.payable_minutes);
+        dayMinutes = Number(row.payable_minutes);
       } else if (row.clock_in_at && row.clock_out_at) {
-        payableMinutes += Math.max(
+        dayMinutes = Math.max(
           0,
           Math.round((new Date(row.clock_out_at).getTime() - new Date(row.clock_in_at).getTime()) / 60000),
         );
       }
-      if (row.clock_in_at || Number(row.payable_minutes) > 0) {
+      payableMinutes += dayMinutes;
+      const didAttend = Boolean(row.clock_in_at || Number(row.payable_minutes) > 0);
+      if (didAttend) {
         attendedDays += 1;
+        if (isDapurWeekly) {
+          const netHours = dayMinutes / 60;
+          dapurShortfallHours += Math.max(0, 8 - netHours);
+          dapurOvertimeHours += Math.max(0, netHours - 8);
+        }
       }
+      lateMinutes += isDapurWeekly || backup || lateMode === "none" ? 0 : Number(row.late_minutes ?? 0);
       // Cek masuk di tanggal merah selain hari Minggu (DOW 0 = Minggu)
-      if (row.holiday_id && !row.is_sunday && Number(row.dow) !== 0 && (row.clock_in_at || Number(row.payable_minutes) > 0)) {
+      if (row.holiday_id && !row.is_sunday && Number(row.dow) !== 0 && didAttend) {
         holidayWorkDays += 1;
       }
     }
@@ -158,47 +169,79 @@ export async function calculateRun(sql: SqlClient, runId: string, actorId: strin
     const hours = payableMinutes / 60;
     let hasHourlyComponent = false;
 
-    for (const c of comps) {
-      const amount = Number(c.amount);
-      switch (c.component_type) {
-        case "earning_fixed": {
-          const fixedAmt = run.pay_frequency === "weekly" ? Math.round(amount / 4) : amount;
-          details.push({ code: c.code, amount: fixedAmt, qty: 1, rate: fixedAmt });
-          earnings += fixedAmt;
-          break;
-        }
-        case "earning_hourly": {
-          hasHourlyComponent = true;
-          const total = Math.round(amount * hours);
-          details.push({ code: c.code, amount: total, qty: Number(hours.toFixed(2)), rate: amount });
-          earnings += total;
-          break;
-        }
-        case "earning_daily": {
-          const total = Math.round(amount * attendedDays);
-          details.push({ code: c.code, amount: total, qty: attendedDays, rate: amount });
-          earnings += total;
-          break;
-        }
-        case "deduction": {
-          if (amount > 0) {
-            details.push({ code: c.code, amount: -amount, qty: 1, rate: amount });
-            deductions += amount;
+    if (!isDapurWeekly) {
+      for (const c of comps) {
+        const amount = Number(c.amount);
+        switch (c.component_type) {
+          case "earning_fixed": {
+            const fixedAmt = run.pay_frequency === "weekly" ? Math.round(amount / 4) : amount;
+            details.push({ code: c.code, amount: fixedAmt, qty: 1, rate: fixedAmt });
+            earnings += fixedAmt;
+            break;
           }
-          break;
+          case "earning_hourly": {
+            hasHourlyComponent = true;
+            const total = Math.round(amount * hours);
+            details.push({ code: c.code, amount: total, qty: Number(hours.toFixed(2)), rate: amount });
+            earnings += total;
+            break;
+          }
+          case "earning_daily": {
+            const total = Math.round(amount * attendedDays);
+            details.push({ code: c.code, amount: total, qty: attendedDays, rate: amount });
+            earnings += total;
+            break;
+          }
+          case "deduction": {
+            if (amount > 0) {
+              details.push({ code: c.code, amount: -amount, qty: 1, rate: amount });
+              deductions += amount;
+            }
+            break;
+          }
+          case "earning_variable":
+          default:
+            // Komponen variabel berasal dari lembur / bonus, dilewati di sini
+            break;
         }
-        case "earning_variable":
-        default:
-          // Komponen variabel berasal dari lembur / bonus, dilewati di sini
-          break;
+      }
+
+      if (!hasHourlyComponent && emp.hourly_rate) {
+        const rate = Number(emp.hourly_rate);
+        const amount = Math.round(rate * hours);
+        details.push({ code: "UPAH_JAM", amount, qty: Number(hours.toFixed(2)), rate });
+        earnings += amount;
       }
     }
 
-    if (!hasHourlyComponent && emp.hourly_rate) {
-      const rate = Number(emp.hourly_rate);
-      const amount = Math.round(rate * hours);
-      details.push({ code: "UPAH_JAM", amount, qty: Number(hours.toFixed(2)), rate });
-      earnings += amount;
+    if (isDapurWeekly && emp.daily_rate) {
+      const dailyRate = Number(emp.daily_rate);
+      const baseDaily = Math.round(attendedDays * dailyRate);
+      details.push({ code: "UPAH_HARIAN", amount: baseDaily, qty: attendedDays, rate: dailyRate });
+      earnings += baseDaily;
+
+      const shortfallDed = Math.round((dapurShortfallHours / 8) * dailyRate);
+      if (shortfallDed > 0) {
+        details.push({
+          code: "POT_JAM_KURANG",
+          amount: -shortfallDed,
+          qty: Number(dapurShortfallHours.toFixed(2)),
+          rate: Math.round(dailyRate / 8),
+        });
+        deductions += shortfallDed;
+      }
+
+      const dapurOtRate = 10000;
+      const dapurOtTotal = Math.round(dapurOvertimeHours * dapurOtRate);
+      if (dapurOtTotal > 0) {
+        details.push({
+          code: "LEMBUR_DAPUR",
+          amount: dapurOtTotal,
+          qty: Number(dapurOvertimeHours.toFixed(2)),
+          rate: dapurOtRate,
+        });
+        earnings += dapurOtTotal;
+      }
     }
 
     // Tambahan uang masuk di tanggal merah selain hari Minggu untuk karyawan bulanan (Dinamis dari master settings)
@@ -272,10 +315,6 @@ export async function calculateRun(sql: SqlClient, runId: string, actorId: strin
       WHERE employee_id = ${emp.id}::bigint
         AND screening_status = 'passed'
         AND remaining_amount > 0
-        AND (
-          ${run.pay_frequency} = 'monthly' AND (interval_unit IS NULL OR interval_unit IN ('monthly', 'custom'))
-          OR ${run.pay_frequency} = 'weekly' AND interval_unit = 'weekly'
-        )
       ORDER BY requested_at
     `) as {
       id: string;
@@ -408,10 +447,6 @@ export async function approveRun(sql: SqlClient, runId: string) {
       WHERE employee_id = ${ki.employee_id}::bigint
         AND screening_status = 'passed'
         AND remaining_amount > 0
-        AND (
-          ${run.pay_frequency} = 'monthly' AND (interval_unit IS NULL OR interval_unit IN ('monthly', 'custom'))
-          OR ${run.pay_frequency} = 'weekly' AND interval_unit = 'weekly'
-        )
       ORDER BY requested_at
     `) as { id: string; remaining_amount: string }[];
 
