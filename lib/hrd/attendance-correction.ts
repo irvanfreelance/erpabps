@@ -1,4 +1,5 @@
 import type { SqlClient } from "@/lib/db";
+import { multiSessionRequiredMessage, sessionSchema } from "@/lib/hrd/attendance-sessions";
 import { resolveSetting } from "@/lib/hrd/settings";
 import { calculateLateMinutes, parseTimeToSeconds } from "@/lib/utils/date-wib";
 
@@ -15,12 +16,34 @@ export type CorrectionInput = {
   attendanceDate: string;
   clockInAt: string;
   clockOutAt: string | null;
+  sessionNo?: number;
 };
+
+export function addCalendarDay(isoDate: string) {
+  const [year, month, day] = isoDate.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 10);
+}
+
+/** Jam keluar yang lebih kecil dari jam masuk berarti hari berikutnya. */
+export function normalizeClockOut(clockInAt: string, clockOutAt: string | null) {
+  if (!clockOutAt) return null;
+  if (Date.parse(clockOutAt) > Date.parse(clockInAt)) return clockOutAt;
+  const match = clockOutAt.match(/^(\d{4}-\d{2}-\d{2})T(.+)$/);
+  if (!match) throw new CorrectionError(400, "Jam keluar tidak dapat dibaca");
+  const shifted = `${addCalendarDay(match[1])}T${match[2]}`;
+  if (!(Date.parse(shifted) > Date.parse(clockInAt))) {
+    throw new CorrectionError(400, "Jam keluar harus setelah jam masuk");
+  }
+  return shifted;
+}
 
 export type CorrectionSaved = {
   id: string;
   employeeId: string;
   attendanceDate: string;
+  sessionNo: number;
   lateMinutes: number;
   payableMinutes: number;
 };
@@ -77,7 +100,10 @@ export async function saveAttendanceCorrections(
 
   const seen = new Set<string>();
   for (const row of rows) {
-    const key = `${row.employeeId}|${row.attendanceDate}`;
+    const sessionNo = row.sessionNo && row.sessionNo > 0 ? row.sessionNo : 1;
+    row.sessionNo = sessionNo;
+    row.clockOutAt = normalizeClockOut(row.clockInAt, row.clockOutAt);
+    const key = `${row.employeeId}|${row.attendanceDate}|${sessionNo}`;
     if (seen.has(key)) {
       throw new CorrectionError(400, `Karyawan ${row.employeeId} pada ${row.attendanceDate} dikirim dua kali`);
     }
@@ -147,18 +173,23 @@ export async function saveAttendanceCorrections(
       }
       officeStart = officeCache.get(lateKey) ?? null;
     }
-    const lateMinutes = lateMinutesForCorrection({
-      employeeType: emp.employee_type,
-      backup: Boolean(shift?.is_backup) || shift?.shift_kind === "backup",
-      lateMode: lateCache.get(lateKey),
-      startTime: shift?.start_time ?? null,
-      officeStart,
-      clockInAt: row.clockInAt,
-    });
+    const sessionNo = row.sessionNo ?? 1;
+    const lateMinutes =
+      sessionNo > 1
+        ? 0
+        : lateMinutesForCorrection({
+            employeeType: emp.employee_type,
+            backup: Boolean(shift?.is_backup) || shift?.shift_kind === "backup",
+            lateMode: lateCache.get(lateKey),
+            startTime: shift?.start_time ?? null,
+            officeStart,
+            clockInAt: row.clockInAt,
+          });
     payload.push({
       employee_id: Number(row.employeeId),
       location_id: emp.location_id ? Number(emp.location_id) : null,
       attendance_date: row.attendanceDate,
+      session_no: sessionNo,
       clock_in_at: row.clockInAt,
       clock_out_at: row.clockOutAt,
       late_minutes: lateMinutes,
@@ -167,68 +198,178 @@ export async function saveAttendanceCorrections(
     });
   }
 
-  const saved = (await sql`
-    WITH input AS (
-      SELECT *
-      FROM jsonb_to_recordset(${JSON.stringify(payload)}::jsonb) AS x(
-        employee_id bigint,
-        location_id bigint,
-        attendance_date date,
-        clock_in_at timestamptz,
-        clock_out_at timestamptz,
-        late_minutes int,
-        payable_minutes int,
-        reason text
-      )
-    ),
-    upserted AS (
-      INSERT INTO attendances (
-        employee_id, location_id, attendance_date, clock_in_at, clock_out_at,
-        status, clock_in_status, backdate_reason, recorded_by, late_minutes, payable_minutes
-      )
-      SELECT employee_id, location_id, attendance_date, clock_in_at, clock_out_at,
-             'present', 'hr_backdate', reason, ${actorId}::bigint, late_minutes, payable_minutes
-      FROM input
-      ON CONFLICT (employee_id, attendance_date) DO UPDATE SET
-        clock_in_at = EXCLUDED.clock_in_at,
-        clock_out_at = EXCLUDED.clock_out_at,
-        clock_in_status = 'hr_backdate',
-        backdate_reason = EXCLUDED.backdate_reason,
-        recorded_by = EXCLUDED.recorded_by,
-        late_minutes = EXCLUDED.late_minutes,
-        payable_minutes = EXCLUDED.payable_minutes,
-        updated_at = now()
-      RETURNING id, employee_id, attendance_date, late_minutes, payable_minutes
-    ),
-    audited AS (
-      INSERT INTO audit_logs (user_id, action, entity_type, entity_id, value_after, source)
-      SELECT ${actorId}::bigint, 'backdate', 'attendance', upserted.id,
-             jsonb_build_object(
-               'reason', input.reason,
-               'clock_in_at', input.clock_in_at,
-               'clock_out_at', input.clock_out_at,
-               'late_minutes', upserted.late_minutes,
-               'payable_minutes', upserted.payable_minutes,
-               'attendance_date', to_char(upserted.attendance_date, 'YYYY-MM-DD')
-             ),
-             'web_app'
-      FROM upserted
-      JOIN input
-        ON input.employee_id = upserted.employee_id
-       AND input.attendance_date = upserted.attendance_date
-      RETURNING entity_id
-    )
-    SELECT upserted.id::text AS id,
-           upserted.employee_id::text AS employee_id,
-           to_char(upserted.attendance_date, 'YYYY-MM-DD') AS attendance_date,
-           upserted.late_minutes,
-           upserted.payable_minutes
-    FROM upserted
-    WHERE (SELECT count(*) FROM audited) = (SELECT count(*) FROM upserted)
-  `) as Array<{
+  const schema = await sessionSchema(sql);
+  if (schema !== "multi" && payload.some((row) => Number(row.session_no) > 1)) {
+    throw new CorrectionError(409, multiSessionRequiredMessage());
+  }
+
+  const saved = (schema !== "multi"
+    ? await sql`
+        WITH input AS (
+          SELECT *
+          FROM jsonb_to_recordset(${JSON.stringify(payload)}::jsonb) AS x(
+            employee_id bigint,
+            location_id bigint,
+            attendance_date date,
+            clock_in_at timestamptz,
+            clock_out_at timestamptz,
+            session_no int,
+            late_minutes int,
+            payable_minutes int,
+            reason text
+          )
+        ),
+        previous AS (
+          SELECT a.employee_id, a.attendance_date, a.clock_in_at, a.clock_out_at, a.status, a.clock_in_status,
+                 a.late_minutes, a.payable_minutes, a.backdate_reason, a.recorded_by
+          FROM attendances a
+          JOIN input ON input.employee_id = a.employee_id AND input.attendance_date = a.attendance_date
+        ),
+        upserted AS (
+          INSERT INTO attendances (
+            employee_id, location_id, attendance_date, clock_in_at, clock_out_at,
+            status, clock_in_status, backdate_reason, recorded_by, late_minutes, payable_minutes
+          )
+          SELECT employee_id, location_id, attendance_date, clock_in_at, clock_out_at,
+                 'present', 'hr_backdate', reason, ${actorId}::bigint, late_minutes, payable_minutes
+          FROM input
+          ON CONFLICT (employee_id, attendance_date) DO UPDATE SET
+            clock_in_at = EXCLUDED.clock_in_at,
+            clock_out_at = EXCLUDED.clock_out_at,
+            clock_in_status = 'hr_backdate',
+            backdate_reason = EXCLUDED.backdate_reason,
+            recorded_by = EXCLUDED.recorded_by,
+            late_minutes = EXCLUDED.late_minutes,
+            payable_minutes = EXCLUDED.payable_minutes,
+            updated_at = now()
+          RETURNING id, employee_id, attendance_date, clock_in_at, clock_out_at, status, clock_in_status,
+                    late_minutes, payable_minutes, backdate_reason, recorded_by
+        ),
+        audited AS (
+          INSERT INTO audit_logs (user_id, action, entity_type, entity_id, value_before, value_after, source)
+          SELECT ${actorId}::bigint, 'backdate', 'attendance', upserted.id,
+                 CASE WHEN previous.employee_id IS NULL THEN NULL ELSE jsonb_build_object(
+                   'clock_in_at', previous.clock_in_at,
+                   'clock_out_at', previous.clock_out_at,
+                   'status', previous.status,
+                   'clock_in_status', previous.clock_in_status,
+                   'late_minutes', previous.late_minutes,
+                   'payable_minutes', previous.payable_minutes,
+                   'backdate_reason', previous.backdate_reason,
+                   'recorded_by', previous.recorded_by
+                 ) END,
+                 jsonb_build_object(
+                   'clock_in_at', upserted.clock_in_at,
+                   'clock_out_at', upserted.clock_out_at,
+                   'status', upserted.status,
+                   'clock_in_status', upserted.clock_in_status,
+                   'late_minutes', upserted.late_minutes,
+                   'payable_minutes', upserted.payable_minutes,
+                   'backdate_reason', upserted.backdate_reason,
+                   'recorded_by', upserted.recorded_by,
+                   'reason', input.reason
+                 ),
+                 'web_app'
+          FROM upserted
+          JOIN input ON input.employee_id = upserted.employee_id AND input.attendance_date = upserted.attendance_date
+          LEFT JOIN previous ON previous.employee_id = upserted.employee_id AND previous.attendance_date = upserted.attendance_date
+          RETURNING entity_id
+        )
+        SELECT upserted.id::text AS id, upserted.employee_id::text AS employee_id,
+               to_char(upserted.attendance_date, 'YYYY-MM-DD') AS attendance_date,
+               1 AS session_no, upserted.late_minutes, upserted.payable_minutes
+        FROM upserted
+        WHERE (SELECT count(*) FROM audited) = (SELECT count(*) FROM upserted)
+      `
+    : await sql`
+        WITH input AS (
+          SELECT *
+          FROM jsonb_to_recordset(${JSON.stringify(payload)}::jsonb) AS x(
+            employee_id bigint,
+            location_id bigint,
+            attendance_date date,
+            clock_in_at timestamptz,
+            clock_out_at timestamptz,
+            session_no int,
+            late_minutes int,
+            payable_minutes int,
+            reason text
+          )
+        ),
+        previous AS (
+          SELECT a.employee_id, a.attendance_date, COALESCE(a.session_no, 1) AS session_no,
+                 a.clock_in_at, a.clock_out_at, a.status, a.clock_in_status,
+                 a.late_minutes, a.payable_minutes, a.backdate_reason, a.recorded_by
+          FROM attendances a
+          JOIN input ON input.employee_id = a.employee_id
+            AND input.attendance_date = a.attendance_date
+            AND COALESCE(a.session_no, 1) = input.session_no
+        ),
+        upserted AS (
+          INSERT INTO attendances (
+            employee_id, location_id, attendance_date, session_no, clock_in_at, clock_out_at,
+            status, clock_in_status, backdate_reason, recorded_by, late_minutes, payable_minutes
+          )
+          SELECT employee_id, location_id, attendance_date, session_no, clock_in_at, clock_out_at,
+                 'present', 'hr_backdate', reason, ${actorId}::bigint, late_minutes, payable_minutes
+          FROM input
+          ON CONFLICT (employee_id, attendance_date, session_no) DO UPDATE SET
+            clock_in_at = EXCLUDED.clock_in_at,
+            clock_out_at = EXCLUDED.clock_out_at,
+            clock_in_status = 'hr_backdate',
+            backdate_reason = EXCLUDED.backdate_reason,
+            recorded_by = EXCLUDED.recorded_by,
+            late_minutes = EXCLUDED.late_minutes,
+            payable_minutes = EXCLUDED.payable_minutes,
+            updated_at = now()
+          RETURNING id, employee_id, attendance_date, session_no, clock_in_at, clock_out_at, status, clock_in_status,
+                    late_minutes, payable_minutes, backdate_reason, recorded_by
+        ),
+        audited AS (
+          INSERT INTO audit_logs (user_id, action, entity_type, entity_id, value_before, value_after, source)
+          SELECT ${actorId}::bigint, 'backdate', 'attendance', upserted.id,
+                 CASE WHEN previous.employee_id IS NULL THEN NULL ELSE jsonb_build_object(
+                   'clock_in_at', previous.clock_in_at,
+                   'clock_out_at', previous.clock_out_at,
+                   'status', previous.status,
+                   'clock_in_status', previous.clock_in_status,
+                   'late_minutes', previous.late_minutes,
+                   'payable_minutes', previous.payable_minutes,
+                   'backdate_reason', previous.backdate_reason,
+                   'recorded_by', previous.recorded_by
+                 ) END,
+                 jsonb_build_object(
+                   'clock_in_at', upserted.clock_in_at,
+                   'clock_out_at', upserted.clock_out_at,
+                   'status', upserted.status,
+                   'clock_in_status', upserted.clock_in_status,
+                   'late_minutes', upserted.late_minutes,
+                   'payable_minutes', upserted.payable_minutes,
+                   'backdate_reason', upserted.backdate_reason,
+                   'recorded_by', upserted.recorded_by,
+                   'session_no', upserted.session_no,
+                   'reason', input.reason
+                 ),
+                 'web_app'
+          FROM upserted
+          JOIN input ON input.employee_id = upserted.employee_id
+            AND input.attendance_date = upserted.attendance_date
+            AND input.session_no = upserted.session_no
+          LEFT JOIN previous ON previous.employee_id = upserted.employee_id
+            AND previous.attendance_date = upserted.attendance_date
+            AND previous.session_no = upserted.session_no
+          RETURNING entity_id
+        )
+        SELECT upserted.id::text AS id, upserted.employee_id::text AS employee_id,
+               to_char(upserted.attendance_date, 'YYYY-MM-DD') AS attendance_date,
+               upserted.session_no, upserted.late_minutes, upserted.payable_minutes
+        FROM upserted
+        WHERE (SELECT count(*) FROM audited) = (SELECT count(*) FROM upserted)
+      `) as Array<{
     id: string;
     employee_id: string;
     attendance_date: string;
+    session_no: number;
     late_minutes: number;
     payable_minutes: number;
   }>;
@@ -237,6 +378,7 @@ export async function saveAttendanceCorrections(
     id: row.id,
     employeeId: row.employee_id,
     attendanceDate: row.attendance_date,
+    sessionNo: Number(row.session_no ?? 1),
     lateMinutes: Number(row.late_minutes),
     payableMinutes: Number(row.payable_minutes),
   }));

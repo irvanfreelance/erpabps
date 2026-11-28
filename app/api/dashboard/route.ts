@@ -27,8 +27,8 @@ export async function GET() {
   // 2. Presensi hari ini
   const today = await sql`
     SELECT 
-      COUNT(*)::int AS present,
-      COUNT(*) FILTER (WHERE late_minutes > 0)::int AS late
+      COUNT(DISTINCT a.employee_id)::int AS present,
+      COUNT(DISTINCT a.employee_id) FILTER (WHERE late_minutes > 0)::int AS late
     FROM attendances a
     WHERE a.attendance_date = CURRENT_DATE
       AND (${ids}::bigint[] IS NULL OR a.employee_id = ANY(${ids}::bigint[]))
@@ -63,8 +63,8 @@ export async function GET() {
     )
     SELECT 
       to_char(days.d, 'DD Mon') as date_label,
-      COUNT(a.id)::int as hadir,
-      COUNT(a.id) FILTER (WHERE a.late_minutes > 0)::int as telat
+      COUNT(DISTINCT a.employee_id)::int as hadir,
+      COUNT(DISTINCT a.employee_id) FILTER (WHERE a.late_minutes > 0)::int as telat
     FROM days
     LEFT JOIN attendances a ON a.attendance_date = days.d 
       AND (${ids}::bigint[] IS NULL OR a.employee_id = ANY(${ids}::bigint[]))

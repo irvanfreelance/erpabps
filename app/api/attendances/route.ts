@@ -5,6 +5,12 @@ import { getDb } from "@/lib/db";
 import { logAudit } from "@/lib/db/audit";
 import { actorUserId } from "@/lib/hrd/actor";
 import { CorrectionError, saveAttendanceCorrections } from "@/lib/hrd/attendance-correction";
+import {
+  findOpenSession,
+  multiSessionRequiredMessage,
+  openSessionHours,
+  sessionSchema,
+} from "@/lib/hrd/attendance-sessions";
 import { ownEmployeeId, visibleEmployeeIds } from "@/lib/hrd/scope";
 import { resolveSetting } from "@/lib/hrd/settings";
 import { calculateLateMinutes, getWibParts, parseTimeToSeconds } from "@/lib/utils/date-wib";
@@ -40,6 +46,9 @@ export async function GET(req: Request) {
   const clockInStatus = searchParams.get("clockInStatus");
   const isLate = searchParams.get("isLate");
   const q = searchParams.get("q")?.trim();
+  const employeeId = searchParams.get("employeeId");
+  const schema = await sessionSchema(sql);
+  const sessionSelect = schema === "legacy" ? sql`1 AS session_no` : sql`COALESCE(a.session_no, 1) AS session_no`;
 
   const rows = await sql`
     SELECT a.id, a.employee_id, e.full_name, e.employee_number, e.employee_type,
@@ -49,6 +58,7 @@ export async function GET(req: Request) {
            a.clock_in_at, a.clock_out_at,
            a.status, a.late_minutes, a.payable_minutes, a.clock_in_status,
            a.outside_radius_note, a.late_reason, a.backdate_reason,
+           ${sessionSelect},
            l.name AS location_name,
            st.code AS shift_code, st.name AS shift_name
     FROM attendances a
@@ -57,6 +67,7 @@ export async function GET(req: Request) {
     LEFT JOIN shift_assignments sa ON sa.id = a.shift_assignment_id
     LEFT JOIN shift_templates st ON st.id = sa.shift_template_id
     WHERE (${ids}::bigint[] IS NULL OR a.employee_id = ANY(${ids}::bigint[]))
+      AND (${employeeId}::bigint IS NULL OR a.employee_id = ${employeeId}::bigint)
       AND (${from}::date IS NULL OR a.attendance_date >= ${from}::date)
       AND (${to}::date IS NULL OR a.attendance_date <= ${to}::date)
       AND (${employeeType}::varchar IS NULL OR e.employee_type = ${employeeType})
@@ -74,7 +85,7 @@ export async function GET(req: Request) {
         OR a.outside_radius_note ILIKE ${"%" + (q || "") + "%"}
         OR a.late_reason ILIKE ${"%" + (q || "") + "%"}
       )
-    ORDER BY a.attendance_date DESC, a.clock_in_at DESC NULLS LAST, e.full_name
+    ORDER BY a.attendance_date DESC, ${schema === "legacy" ? sql`1` : sql`a.session_no`}, a.clock_in_at DESC NULLS LAST, e.full_name
     LIMIT 2000
   `;
   return NextResponse.json(jsonSafe({ rows }));
@@ -92,12 +103,13 @@ export async function POST(req: Request) {
     if (!actor) return NextResponse.json({ error: "Superadmin belum di-seed" }, { status: 400 });
     try {
       const saved = await saveAttendanceCorrections(sql, actor, parsed.data.reason.trim(), [
-        {
-          employeeId: parsed.data.employeeId,
-          attendanceDate: parsed.data.attendanceDate,
-          clockInAt: parsed.data.clockInAt,
-          clockOutAt: parsed.data.clockOutAt ?? null,
-        },
+          {
+            employeeId: parsed.data.employeeId,
+            attendanceDate: parsed.data.attendanceDate,
+            clockInAt: parsed.data.clockInAt,
+            clockOutAt: parsed.data.clockOutAt ?? null,
+            sessionNo: Number(body.sessionNo) > 0 ? Number(body.sessionNo) : 1,
+          },
       ]);
       return NextResponse.json(jsonSafe({ id: saved[0]?.id, lateMinutes: saved[0]?.lateMinutes ?? 0 }));
     } catch (err) {
@@ -176,6 +188,61 @@ export async function POST(req: Request) {
     }
   }
 
+  const nowIso = new Date().toISOString();
+  const hours = await openSessionHours(sql, today, {
+    employeeId: emp.id,
+    positionId: emp.position_id,
+    locationId: emp.location_id,
+    payGroupId: emp.pay_group_id,
+  });
+  const open = await findOpenSession(sql, empId, hours);
+  if (parsed.data.kind === "in" && open) {
+    return NextResponse.json(
+      { error: `Masih ada sesi masuk terbuka sejak ${open.attendance_date}. Pulang dulu sebelum hadir lagi.` },
+      { status: 400 },
+    );
+  }
+  if (parsed.data.kind === "out") {
+    if (!open) {
+      return NextResponse.json(
+        { error: `Tidak ada sesi masuk terbuka dalam ${hours} jam terakhir.` },
+        { status: 400 },
+      );
+    }
+    const rows = await sql`
+      UPDATE attendances SET
+        clock_out_at = ${nowIso}::timestamptz,
+        clock_out_lat = ${parsed.data.lat ?? null},
+        clock_out_lng = ${parsed.data.lng ?? null},
+        payable_minutes = GREATEST(0, ROUND(EXTRACT(EPOCH FROM (${nowIso}::timestamptz - clock_in_at)) / 60))::int,
+        updated_at = now()
+      WHERE id = ${open.id}::bigint
+      RETURNING *
+    `;
+    if (!rows[0]) return NextResponse.json({ error: "Sesi terbuka tidak ditemukan" }, { status: 400 });
+    await logAudit({ userId: g.session!.user.id, action: "clock_out", entityType: "attendance", entityId: String((rows[0] as { id: string }).id) });
+    return NextResponse.json(jsonSafe(rows[0]));
+  }
+
+  const schema = await sessionSchema(sql);
+  const todayRows = await sql`
+    SELECT id::text, clock_out_at IS NOT NULL AS closed
+    FROM attendances
+    WHERE employee_id = ${empId}::bigint AND attendance_date = ${today}::date
+  `;
+  if (schema !== "multi" && todayRows.length > 0) {
+    return NextResponse.json({ error: multiSessionRequiredMessage() }, { status: 400 });
+  }
+  let sessionNo = 1;
+  if (schema === "multi") {
+    const maxRows = await sql`
+      SELECT COALESCE(MAX(session_no), 0)::int AS n
+      FROM attendances
+      WHERE employee_id = ${empId}::bigint AND attendance_date = ${today}::date
+    `;
+    sessionNo = Number((maxRows[0] as { n: number }).n) + 1;
+  }
+
   const lateMode = await resolveSetting(sql, "attendance.late_deduction_mode", today, {
     employeeId: emp.id,
     positionId: emp.position_id,
@@ -192,8 +259,6 @@ export async function POST(req: Request) {
   `;
   const asg = assignment[0] as { id: string; shift_kind: string; start_time: string | null } | undefined;
   const backup = asg?.shift_kind === "backup";
-  const now = new Date();
-  const nowIso = now.toISOString();
 
   // Hitung keterlambatan zona waktu Asia/Jakarta (WIB):
   // Untuk crew dapur (employee_type = 'dapur'): lateMinutes selalu 0
@@ -201,7 +266,8 @@ export async function POST(req: Request) {
   // Untuk non-dapur (outlet & office): dihitung per menit sejak menit ke-1 setelah jam mulai kerja
   // Contoh: tepat 08:00:00 tidak telat, lewat 08:00:01 s.d 08:01:00 telat 1 menit
   let lateMinutes = 0;
-  if (emp.employee_type !== "dapur" && !backup && lateMode.value !== "none") {
+  const scheduledSession = sessionNo <= 1;
+  if (scheduledSession && emp.employee_type !== "dapur" && !backup && lateMode.value !== "none") {
     let expectedStart = asg?.start_time;
     if (!expectedStart && emp.employee_type === "office") {
       const officeStartSetting = await resolveSetting(sql, "office.work_start_time", today, {
@@ -226,39 +292,42 @@ export async function POST(req: Request) {
 
   const clockInStatus = isOutside ? "outside_radius" : "valid";
 
-  if (parsed.data.kind === "in") {
-    const rows = await sql`
-      INSERT INTO attendances (
-        employee_id, location_id, shift_assignment_id, attendance_date, clock_in_at,
-        clock_in_lat, clock_in_lng, status, late_minutes, clock_in_status, outside_radius_note, late_reason, recorded_by
-      ) VALUES (
-        ${empId}::bigint, ${emp.location_id}::bigint, ${asg?.id ?? null}::bigint, ${today}::date, ${nowIso}::timestamptz,
-        ${parsed.data.lat ?? null}, ${parsed.data.lng ?? null}, 'present',
-        ${lateMinutes}, ${clockInStatus}, ${parsed.data.outsideRadiusNote?.trim() || null}, ${parsed.data.lateReason?.trim() || null}, ${g.session!.user.id}::bigint
-      )
-      ON CONFLICT (employee_id, attendance_date) DO UPDATE SET
-        clock_in_at = COALESCE(attendances.clock_in_at, EXCLUDED.clock_in_at),
-        late_minutes = EXCLUDED.late_minutes,
-        clock_in_status = EXCLUDED.clock_in_status,
-        outside_radius_note = EXCLUDED.outside_radius_note,
-        late_reason = EXCLUDED.late_reason,
-        updated_at = now()
-      RETURNING *
-    `;
-    await logAudit({ userId: g.session!.user.id, action: "clock_in", entityType: "attendance", entityId: String((rows[0] as { id: string }).id) });
-    return NextResponse.json(jsonSafe(rows[0]));
+  const rows =
+    schema === "multi"
+      ? await sql`
+          INSERT INTO attendances (
+            employee_id, location_id, shift_assignment_id, attendance_date, session_no, clock_in_at,
+            clock_in_lat, clock_in_lng, status, late_minutes, clock_in_status, outside_radius_note, late_reason, recorded_by
+          ) VALUES (
+            ${empId}::bigint, ${emp.location_id}::bigint, ${sessionNo === 1 ? (asg?.id ?? null) : null}::bigint,
+            ${today}::date, ${sessionNo}, ${nowIso}::timestamptz,
+            ${parsed.data.lat ?? null}, ${parsed.data.lng ?? null}, 'present',
+            ${lateMinutes}, ${clockInStatus}, ${parsed.data.outsideRadiusNote?.trim() || null}, ${parsed.data.lateReason?.trim() || null}, ${g.session!.user.id}::bigint
+          )
+          ON CONFLICT (employee_id, attendance_date, session_no) DO NOTHING
+          RETURNING *
+        `
+      : await sql`
+          INSERT INTO attendances (
+            employee_id, location_id, shift_assignment_id, attendance_date, clock_in_at,
+            clock_in_lat, clock_in_lng, status, late_minutes, clock_in_status, outside_radius_note, late_reason, recorded_by
+          ) VALUES (
+            ${empId}::bigint, ${emp.location_id}::bigint, ${asg?.id ?? null}::bigint, ${today}::date, ${nowIso}::timestamptz,
+            ${parsed.data.lat ?? null}, ${parsed.data.lng ?? null}, 'present',
+            ${lateMinutes}, ${clockInStatus}, ${parsed.data.outsideRadiusNote?.trim() || null}, ${parsed.data.lateReason?.trim() || null}, ${g.session!.user.id}::bigint
+          )
+          ON CONFLICT (employee_id, attendance_date) DO UPDATE SET
+            clock_in_at = COALESCE(attendances.clock_in_at, EXCLUDED.clock_in_at),
+            late_minutes = CASE WHEN attendances.clock_in_at IS NULL THEN EXCLUDED.late_minutes ELSE attendances.late_minutes END,
+            clock_in_status = CASE WHEN attendances.clock_in_at IS NULL THEN EXCLUDED.clock_in_status ELSE attendances.clock_in_status END,
+            outside_radius_note = COALESCE(attendances.outside_radius_note, EXCLUDED.outside_radius_note),
+            late_reason = COALESCE(attendances.late_reason, EXCLUDED.late_reason),
+            updated_at = now()
+          RETURNING *
+        `;
+  if (!rows[0]) {
+    return NextResponse.json({ error: multiSessionRequiredMessage() }, { status: 409 });
   }
-
-  const rows = await sql`
-    UPDATE attendances SET
-      clock_out_at = ${nowIso}::timestamptz,
-      clock_out_lat = ${parsed.data.lat ?? null},
-      clock_out_lng = ${parsed.data.lng ?? null},
-      updated_at = now()
-    WHERE employee_id = ${empId}::bigint AND attendance_date = ${today}::date
-    RETURNING *
-  `;
-  if (!rows[0]) return NextResponse.json({ error: "Belum clock-in hari ini" }, { status: 400 });
-  await logAudit({ userId: g.session!.user.id, action: "clock_out", entityType: "attendance", entityId: String((rows[0] as { id: string }).id) });
+  await logAudit({ userId: g.session!.user.id, action: "clock_in", entityType: "attendance", entityId: String((rows[0] as { id: string }).id) });
   return NextResponse.json(jsonSafe(rows[0]));
 }

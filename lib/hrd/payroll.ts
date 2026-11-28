@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { SqlClient } from "@/lib/db";
+import { sessionSchema } from "@/lib/hrd/attendance-sessions";
 import { resolvePayrollSettings } from "@/lib/hrd/settings";
 
 type Emp = {
@@ -84,6 +85,8 @@ export async function calculateRun(sql: SqlClient, runId: string, actorId: strin
       ? (run.period_start as unknown as Date).toISOString().slice(0, 10)
       : String(run.period_start).slice(0, 10);
 
+  const attSchema = await sessionSchema(sql);
+
   for (const emp of employees) {
     const settings = await resolvePayrollSettings(sql, periodEndIso, {
       employeeId: emp.id,
@@ -94,19 +97,33 @@ export async function calculateRun(sql: SqlClient, runId: string, actorId: strin
     const lateMode = String(settings["attendance.late_deduction_mode"] ?? "none");
     const lateRate = Number(settings["attendance.late_deduction_rate"] ?? 1000);
 
-    const att = (await sql`
-      SELECT a.attendance_date, a.late_minutes, a.payable_minutes, a.clock_in_at, a.clock_out_at,
-             COALESCE(st.shift_kind, 'regular') AS shift_kind,
-             h.id AS holiday_id, h.name AS holiday_name, h.is_sunday,
-             EXTRACT(DOW FROM a.attendance_date) AS dow
-      FROM attendances a
-      LEFT JOIN shift_assignments sa ON sa.id = a.shift_assignment_id
-      LEFT JOIN shift_templates st ON st.id = sa.shift_template_id
-      LEFT JOIN holidays h ON h.holiday_date = a.attendance_date
-      WHERE a.employee_id = ${emp.id}::bigint
-        AND a.attendance_date BETWEEN ${periodStartIso}::date AND ${periodEndIso}::date
-    `) as {
+    const att = (attSchema === "legacy"
+      ? await sql`
+          SELECT a.attendance_date, 1 AS session_no, a.late_minutes, a.payable_minutes, a.clock_in_at, a.clock_out_at,
+                 COALESCE(st.shift_kind, 'regular') AS shift_kind,
+                 h.id AS holiday_id, h.name AS holiday_name, h.is_sunday,
+                 EXTRACT(DOW FROM a.attendance_date) AS dow
+          FROM attendances a
+          LEFT JOIN shift_assignments sa ON sa.id = a.shift_assignment_id
+          LEFT JOIN shift_templates st ON st.id = sa.shift_template_id
+          LEFT JOIN holidays h ON h.holiday_date = a.attendance_date
+          WHERE a.employee_id = ${emp.id}::bigint
+            AND a.attendance_date BETWEEN ${periodStartIso}::date AND ${periodEndIso}::date
+        `
+      : await sql`
+          SELECT a.attendance_date, COALESCE(a.session_no, 1) AS session_no, a.late_minutes, a.payable_minutes, a.clock_in_at, a.clock_out_at,
+                 COALESCE(st.shift_kind, 'regular') AS shift_kind,
+                 h.id AS holiday_id, h.name AS holiday_name, h.is_sunday,
+                 EXTRACT(DOW FROM a.attendance_date) AS dow
+          FROM attendances a
+          LEFT JOIN shift_assignments sa ON sa.id = a.shift_assignment_id
+          LEFT JOIN shift_templates st ON st.id = sa.shift_template_id
+          LEFT JOIN holidays h ON h.holiday_date = a.attendance_date
+          WHERE a.employee_id = ${emp.id}::bigint
+            AND a.attendance_date BETWEEN ${periodStartIso}::date AND ${periodEndIso}::date
+        `) as {
       attendance_date: string;
+      session_no: number;
       late_minutes: number;
       payable_minutes: number;
       clock_in_at: string | null;
@@ -125,32 +142,50 @@ export async function calculateRun(sql: SqlClient, runId: string, actorId: strin
     let attendedDays = 0;
     let dapurShortfallHours = 0;
     let dapurOvertimeHours = 0;
+    const byDate = new Map<
+      string,
+      { minutes: number; late: number; attended: boolean; holiday: boolean; sunday: boolean; dow: number }
+    >();
     for (const row of att) {
-      const backup = row.shift_kind === "backup";
-      let dayMinutes = 0;
+      const date = String(row.attendance_date).slice(0, 10);
+      const current = byDate.get(date) ?? {
+        minutes: 0,
+        late: 0,
+        attended: false,
+        holiday: Boolean(row.holiday_id),
+        sunday: Boolean(row.is_sunday),
+        dow: Number(row.dow),
+      };
+      let minutes = 0;
       if (Number(row.payable_minutes ?? 0) > 0) {
-        dayMinutes = Number(row.payable_minutes);
+        minutes = Number(row.payable_minutes);
       } else if (row.clock_in_at && row.clock_out_at) {
-        dayMinutes = Math.max(
+        minutes = Math.max(
           0,
           Math.round((new Date(row.clock_out_at).getTime() - new Date(row.clock_in_at).getTime()) / 60000),
         );
       }
-      payableMinutes += dayMinutes;
-      const didAttend = Boolean(row.clock_in_at || Number(row.payable_minutes) > 0);
-      if (didAttend) {
-        attendedDays += 1;
-        if (isDapurWeekly) {
-          const netHours = dayMinutes / 60;
-          dapurShortfallHours += Math.max(0, 8 - netHours);
-          dapurOvertimeHours += Math.max(0, netHours - 8);
-        }
+      current.minutes += minutes;
+      const sessionNo = Number(row.session_no ?? 1);
+      const backup = row.shift_kind === "backup";
+      if (sessionNo <= 1) {
+        current.late += isDapurWeekly || backup || lateMode === "none" ? 0 : Number(row.late_minutes ?? 0);
       }
-      lateMinutes += isDapurWeekly || backup || lateMode === "none" ? 0 : Number(row.late_minutes ?? 0);
-      // Cek masuk di tanggal merah selain hari Minggu (DOW 0 = Minggu)
-      if (row.holiday_id && !row.is_sunday && Number(row.dow) !== 0 && didAttend) {
-        holidayWorkDays += 1;
+      if (row.clock_in_at || minutes > 0) current.attended = true;
+      if (row.holiday_id) current.holiday = true;
+      byDate.set(date, current);
+    }
+    for (const day of byDate.values()) {
+      payableMinutes += day.minutes;
+      lateMinutes += day.late;
+      if (!day.attended) continue;
+      attendedDays += 1;
+      if (isDapurWeekly) {
+        const netHours = day.minutes / 60;
+        dapurShortfallHours += Math.max(0, 8 - netHours);
+        dapurOvertimeHours += Math.max(0, netHours - 8);
       }
+      if (day.holiday && !day.sunday && day.dow !== 0) holidayWorkDays += 1;
     }
 
     const comps = (await sql`

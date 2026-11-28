@@ -4,7 +4,7 @@ import dynamic from "next/dynamic";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { AlertCircle, Building2, CheckCircle2, Navigation, RefreshCw } from "lucide-react";
+import { AlertCircle, Building2, Navigation, RefreshCw } from "lucide-react";
 import { calculateDistanceMeter } from "@/lib/utils/geo";
 
 // Dynamic import untuk Leaflet map (client-only)
@@ -84,12 +84,17 @@ type TodayData = {
   };
   attendance: {
     id: string;
+    attendance_date?: string;
+    session_no?: number;
     clock_in_at: string | null;
     clock_out_at: string | null;
     late_minutes: number;
     clock_in_status: string;
     outside_radius_note: string | null;
   } | null;
+  openSession?: TodayData["attendance"];
+  sessions?: NonNullable<TodayData["attendance"]>[];
+  multiSession?: boolean;
   assignment: {
     id: string;
     shift_code: string;
@@ -291,8 +296,10 @@ export function ClockActions() {
   }
 
   const { employee, attendance, assignment } = data;
-  const isClockedIn = Boolean(attendance?.clock_in_at);
-  const isClockedOut = Boolean(attendance?.clock_out_at);
+  const sessions = data.sessions ?? [];
+  const openSession = data.openSession ?? (attendance?.clock_in_at && !attendance.clock_out_at ? attendance : null);
+  const isOpen = Boolean(openSession?.clock_in_at && !openSession.clock_out_at);
+  const shown = openSession ?? attendance;
 
   const radiusMeter = employee.radius_meter || 100;
   const hasOfficeLoc = employee.location_lat != null && employee.location_lng != null;
@@ -443,19 +450,19 @@ export function ClockActions() {
           <div className="rounded-xl bg-[#eef4ff] p-3 text-center">
             <span className="block text-[11px] font-medium text-gray-500">Masuk</span>
             <span className="block text-[14px] font-bold text-[#2563eb] mt-0.5">
-              {formatTime(attendance?.clock_in_at)}
+              {formatTime(shown?.clock_in_at)}
             </span>
           </div>
           <div className="rounded-xl bg-[#eef4ff] p-3 text-center">
             <span className="block text-[11px] font-medium text-gray-500">Keluar</span>
             <span className="block text-[14px] font-bold text-[#2563eb] mt-0.5">
-              {formatTime(attendance?.clock_out_at)}
+              {formatTime(shown?.clock_out_at)}
             </span>
           </div>
           <div className="rounded-xl bg-[#eef4ff] p-3 text-center">
             <span className="block text-[11px] font-medium text-gray-500">Terlambat</span>
-            <span className={`block text-[14px] font-bold mt-0.5 ${attendance?.late_minutes && attendance.late_minutes > 0 ? "text-red-500" : "text-[#2563eb]"}`}>
-              {attendance?.late_minutes && attendance.late_minutes > 0 ? `${attendance.late_minutes}m` : "-"}
+            <span className={`block text-[14px] font-bold mt-0.5 ${shown?.late_minutes && shown.late_minutes > 0 ? "text-red-500" : "text-[#2563eb]"}`}>
+              {shown?.late_minutes && shown.late_minutes > 0 ? `${shown.late_minutes}m` : "-"}
             </span>
           </div>
         </div>
@@ -554,7 +561,29 @@ export function ClockActions() {
         </div>
 
         {/* Warning jika luar radius tapi masih dalam toleransi 10 km */}
-        {isOutside && !isClockedIn && !isOverTolerance && (
+        {isOpen && openSession?.attendance_date && openSession.attendance_date !== data.today && (
+          <div className="mb-3 rounded-xl border border-sky-200 bg-sky-50 p-3 text-[12px] text-sky-900">
+            Sesi masih terbuka sejak {openSession.attendance_date} pukul {formatTime(openSession.clock_in_at)}. Pulang akan menutup sesi itu, termasuk jika sudah lewat tengah malam.
+          </div>
+        )}
+
+        {sessions.length > 0 && (
+          <ul className="mb-3 space-y-1 text-[12px] text-gray-600">
+            {sessions.map((session) => (
+              <li key={session.id} className="flex justify-between gap-2 rounded-lg bg-gray-50 px-2 py-1">
+                <span>
+                  {session.attendance_date ?? data.today}
+                  {Number(session.session_no) > 1 ? ` · sesi ${session.session_no}` : ""}
+                </span>
+                <span>
+                  {formatTime(session.clock_in_at)} – {session.clock_out_at ? formatTime(session.clock_out_at) : "terbuka"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {isOutside && !isOpen && !isOverTolerance && (
           <div className="mb-4 flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-[12px] text-amber-800 border border-amber-200">
             <AlertCircle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
             <span>
@@ -565,7 +594,7 @@ export function ClockActions() {
 
         {/* Action Button: Hijau (Hadir) -> Merah (Pulang) -> Disabled (Selesai) */}
         <div className="mt-2">
-          {!isClockedIn ? (
+          {!isOpen ? (
             <button
               type="button"
               disabled={submitting || isOverTolerance}
@@ -584,7 +613,7 @@ export function ClockActions() {
                     ? "Hadir (Luar Radius)"
                     : "Hadir"}
             </button>
-          ) : !isClockedOut ? (
+          ) : (
             <button
               type="button"
               disabled={submitting}
@@ -592,15 +621,6 @@ export function ClockActions() {
               className="w-full rounded-2xl bg-[#ef4444] py-3.5 text-[15px] font-bold text-white shadow-md shadow-red-500/25 hover:bg-[#dc2626] transition-all active:scale-[0.99]"
             >
               {submitting ? "Memproses..." : "Pulang"}
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled
-              className="w-full rounded-2xl bg-gray-200 py-3.5 text-[15px] font-bold text-gray-500 cursor-not-allowed flex items-center justify-center gap-2"
-            >
-              <CheckCircle2 className="h-5 w-5 text-emerald-600" />
-              Presensi Hari Ini Selesai
             </button>
           )}
         </div>
