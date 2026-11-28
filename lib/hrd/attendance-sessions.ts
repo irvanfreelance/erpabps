@@ -55,7 +55,7 @@ export async function findOpenSession(sql: SqlClient, employeeId: string, hours:
             AND clock_in_at IS NOT NULL
             AND clock_out_at IS NULL
             AND clock_in_at > now() - (${hours}::int * INTERVAL '1 hour')
-          ORDER BY clock_in_at DESC
+          ORDER BY clock_in_at ASC
           LIMIT 1
         `
       : await sql`
@@ -66,7 +66,7 @@ export async function findOpenSession(sql: SqlClient, employeeId: string, hours:
             AND clock_in_at IS NOT NULL
             AND clock_out_at IS NULL
             AND clock_in_at > now() - (${hours}::int * INTERVAL '1 hour')
-          ORDER BY clock_in_at DESC
+          ORDER BY clock_in_at ASC
           LIMIT 1
         `;
   return (rows[0] as OpenSession | undefined) ?? null;
