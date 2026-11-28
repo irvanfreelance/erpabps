@@ -66,7 +66,7 @@ function stickyOffsets<T>(selectable: boolean, cols: Column<T>[]) {
 function stickyClass(side: "left" | "right" | undefined, isHeader: boolean, edge: boolean) {
   if (!side) return "";
   const bg = isHeader ? "bg-[var(--primary)]" : "bg-white group-hover:bg-[#f6fffe]";
-  const z = isHeader ? "z-50" : "z-10";
+  const z = isHeader ? "z-30" : "z-10";
   const top = isHeader ? "top-0" : "";
   const shadow =
     edge && side === "left"
@@ -322,7 +322,7 @@ export function DataTable<T extends { id?: string | number }>({
         {searchBar}
         <div className="max-h-[min(70vh,calc(100vh-16rem))] overflow-auto">
           <table className="w-max min-w-full border-collapse text-[13px]">
-            <thead className="sticky top-0 z-40">
+            <thead className="sticky top-0 z-20">
               <tr className="text-left text-[12px] font-semibold text-white">
                 <th className="relative w-10 bg-[var(--primary)] px-2.5 py-2.5">
                   <button

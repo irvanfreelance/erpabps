@@ -681,7 +681,7 @@ export function AttendancesTable({
       )}
 
       {confirmOpen && (
-        <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/40 p-3 sm:items-center">
+        <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/40 p-3 sm:items-center">
           <div className="max-h-[80vh] w-full max-w-lg overflow-auto rounded-2xl bg-white p-4 shadow-xl">
             <h2 className="text-[16px] font-bold text-gray-900">Konfirmasi menimpa kehadiran</h2>
             <p className="mt-1 text-[12px] text-gray-500">
