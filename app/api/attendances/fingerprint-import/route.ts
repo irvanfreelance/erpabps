@@ -2,6 +2,8 @@ import ExcelJS from "exceljs";
 import { NextResponse } from "next/server";
 import { guard } from "@/lib/api/guard";
 import { getDb } from "@/lib/db";
+import { addCalendarDay } from "@/lib/hrd/attendance-correction";
+import { sessionSchema } from "@/lib/hrd/attendance-sessions";
 import { logAudit } from "@/lib/db/audit";
 import { calculateLateMinutes, parseTimeToSeconds } from "@/lib/utils/date-wib";
 
@@ -120,6 +122,7 @@ export async function POST(req: Request) {
   }
 
   const sql = getDb();
+  const attSchema = await sessionSchema(sql);
   const formData = await req.formData().catch(() => null);
   const file = formData?.get("file") as File | null;
 
@@ -214,7 +217,8 @@ export async function POST(req: Request) {
     }
 
     const clockInAt = `${dateStr}T${inTime}+07:00`;
-    const clockOutAt = outTime ? `${dateStr}T${outTime}+07:00` : null;
+    const outDate = outTime && outTime <= inTime ? addCalendarDay(dateStr) : dateStr;
+    const clockOutAt = outTime ? `${outDate}T${outTime}+07:00` : null;
 
     // Hitung payable minutes
     let payableMinutes = 0;
@@ -244,30 +248,55 @@ export async function POST(req: Request) {
     const locId = matchedEmp.location_id || defaultLoc?.id || null;
     const noteText = rawNotes ? `Fingerprint Import: ${rawNotes}` : "Import Mesin Fingerprint";
 
-    // Simpan presensi (UPSERT)
-    await sql`
-      INSERT INTO attendances (
-        employee_id, location_id, attendance_date,
-        clock_in_at, clock_out_at, clock_in_lat, clock_in_lng,
-        clock_out_lat, clock_out_lng, status, clock_in_status,
-        late_minutes, payable_minutes, outside_radius_note, recorded_by
-      ) VALUES (
-        ${matchedEmp.id}::bigint, ${locId}::bigint, ${dateStr}::date,
-        ${clockInAt}::timestamptz, ${clockOutAt}::timestamptz,
-        ${defaultLoc?.latitude ?? null}::numeric, ${defaultLoc?.longitude ?? null}::numeric,
-        ${defaultLoc?.latitude ?? null}::numeric, ${defaultLoc?.longitude ?? null}::numeric,
-        'present', 'valid', ${lateMinutes}, ${payableMinutes},
-        ${noteText}, ${g.session!.user.id}::bigint
-      )
-      ON CONFLICT (employee_id, attendance_date) DO UPDATE SET
-        clock_in_at = EXCLUDED.clock_in_at,
-        clock_out_at = EXCLUDED.clock_out_at,
-        late_minutes = EXCLUDED.late_minutes,
-        payable_minutes = EXCLUDED.payable_minutes,
-        outside_radius_note = EXCLUDED.outside_radius_note,
-        recorded_by = EXCLUDED.recorded_by,
-        updated_at = now()
-    `;
+    if (attSchema === "multi") {
+      await sql`
+        INSERT INTO attendances (
+          employee_id, location_id, attendance_date, session_no,
+          clock_in_at, clock_out_at, clock_in_lat, clock_in_lng,
+          clock_out_lat, clock_out_lng, status, clock_in_status,
+          late_minutes, payable_minutes, outside_radius_note, recorded_by
+        ) VALUES (
+          ${matchedEmp.id}::bigint, ${locId}::bigint, ${dateStr}::date, 1,
+          ${clockInAt}::timestamptz, ${clockOutAt}::timestamptz,
+          ${defaultLoc?.latitude ?? null}::numeric, ${defaultLoc?.longitude ?? null}::numeric,
+          ${defaultLoc?.latitude ?? null}::numeric, ${defaultLoc?.longitude ?? null}::numeric,
+          'present', 'valid', ${lateMinutes}, ${payableMinutes},
+          ${noteText}, ${g.session!.user.id}::bigint
+        )
+        ON CONFLICT (employee_id, attendance_date, session_no) DO UPDATE SET
+          clock_in_at = EXCLUDED.clock_in_at,
+          clock_out_at = EXCLUDED.clock_out_at,
+          late_minutes = EXCLUDED.late_minutes,
+          payable_minutes = EXCLUDED.payable_minutes,
+          outside_radius_note = EXCLUDED.outside_radius_note,
+          recorded_by = EXCLUDED.recorded_by,
+          updated_at = now()
+      `;
+    } else {
+      await sql`
+        INSERT INTO attendances (
+          employee_id, location_id, attendance_date,
+          clock_in_at, clock_out_at, clock_in_lat, clock_in_lng,
+          clock_out_lat, clock_out_lng, status, clock_in_status,
+          late_minutes, payable_minutes, outside_radius_note, recorded_by
+        ) VALUES (
+          ${matchedEmp.id}::bigint, ${locId}::bigint, ${dateStr}::date,
+          ${clockInAt}::timestamptz, ${clockOutAt}::timestamptz,
+          ${defaultLoc?.latitude ?? null}::numeric, ${defaultLoc?.longitude ?? null}::numeric,
+          ${defaultLoc?.latitude ?? null}::numeric, ${defaultLoc?.longitude ?? null}::numeric,
+          'present', 'valid', ${lateMinutes}, ${payableMinutes},
+          ${noteText}, ${g.session!.user.id}::bigint
+        )
+        ON CONFLICT (employee_id, attendance_date) DO UPDATE SET
+          clock_in_at = EXCLUDED.clock_in_at,
+          clock_out_at = EXCLUDED.clock_out_at,
+          late_minutes = EXCLUDED.late_minutes,
+          payable_minutes = EXCLUDED.payable_minutes,
+          outside_radius_note = EXCLUDED.outside_radius_note,
+          recorded_by = EXCLUDED.recorded_by,
+          updated_at = now()
+      `;
+    }
 
     successCount++;
   }

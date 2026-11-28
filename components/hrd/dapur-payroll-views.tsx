@@ -148,11 +148,25 @@ export function DapurPayrollViews({
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {dailyLogs.map((log, i) => {
-                let mins = Number(log.payable_minutes ?? 0);
-                if (mins <= 0 && log.clock_in_at && log.clock_out_at) {
-                  mins = Math.max(0, Math.round((new Date(log.clock_out_at).getTime() - new Date(log.clock_in_at).getTime()) / 60000));
+              {(() => {
+                const grouped = new Map<string, DapurDailyLog & { minutes: number; sessions: number }>();
+                for (const log of dailyLogs) {
+                  let mins = Number(log.payable_minutes ?? 0);
+                  if (mins <= 0 && log.clock_in_at && log.clock_out_at) {
+                    mins = Math.max(0, Math.round((new Date(log.clock_out_at).getTime() - new Date(log.clock_in_at).getTime()) / 60000));
+                  }
+                  const key = `${log.employee_id}|${log.attendance_date}`;
+                  const current = grouped.get(key);
+                  if (!current) {
+                    grouped.set(key, { ...log, minutes: mins, sessions: 1 });
+                  } else {
+                    current.minutes += mins;
+                    current.sessions += 1;
+                  }
                 }
+                return [...grouped.values()];
+              })().map((log) => {
+                const mins = log.minutes;
                 const netHours = mins / 60;
                 const kurang = Math.max(0, 8 - netHours);
                 const lembur = Math.max(0, netHours - 8);
@@ -161,11 +175,14 @@ export function DapurPayrollViews({
                 const kurangDed = Math.round((kurang / 8) * rate);
                 const totalDay = rate - kurangDed + otPay;
                 return (
-                  <tr key={`${log.employee_id}-${log.attendance_date}-${i}`} className="hover:bg-gray-50/60">
-                    <td className="px-3 py-2 text-gray-600">{log.attendance_date}</td>
+                  <tr key={`${log.employee_id}-${log.attendance_date}`} className="hover:bg-gray-50/60">
+                    <td className="px-3 py-2 text-gray-600">
+                      {log.attendance_date}
+                      {log.sessions > 1 ? ` · ${log.sessions} sesi` : ""}
+                    </td>
                     <td className="px-3 py-2 font-medium text-gray-900">{log.full_name}</td>
-                    <td className="px-3 py-2 text-gray-600">{log.clock_in_wib ?? "-"}</td>
-                    <td className="px-3 py-2 text-gray-600">{log.clock_out_wib ?? "-"}</td>
+                    <td className="px-3 py-2 text-gray-600">{log.sessions > 1 ? "—" : (log.clock_in_wib ?? "-")}</td>
+                    <td className="px-3 py-2 text-gray-600">{log.sessions > 1 ? "—" : (log.clock_out_wib ?? "-")}</td>
                     <td className="px-3 py-2 text-right">{netHours.toFixed(2)}</td>
                     <td className="px-3 py-2 text-right text-red-600">{kurang.toFixed(2)}</td>
                     <td className="px-3 py-2 text-right text-emerald-700">{lembur.toFixed(2)}</td>

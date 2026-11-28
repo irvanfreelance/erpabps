@@ -9,6 +9,7 @@ import { DataTable, type Column } from "@/components/data-table/data-table";
 import { downloadXlsx } from "@/lib/utils/export-xlsx";
 import { btnPrimary, btnSecondary } from "@/components/ui/button";
 import { FingerprintImportModal } from "@/components/hrd/fingerprint-import-modal";
+import { Time24Input, clockOutStamp, isCompleteHhmm } from "@/components/hrd/time-24-input";
 
 export type AttendanceItem = {
   id: string;
@@ -17,6 +18,7 @@ export type AttendanceItem = {
   employee_number: string | null;
   employee_type: string | null;
   attendance_date: string;
+  session_no?: number;
   clock_in_time: string | null;
   clock_out_time: string | null;
   clock_in_at: string | null;
@@ -35,8 +37,12 @@ export type AttendanceItem = {
 
 type TimeDraft = { clockIn: string; clockOut: string };
 
-function rowKey(row: AttendanceItem) {
-  return `${row.employee_id}|${row.attendance_date}`;
+function rowKey(row: Pick<AttendanceItem, "employee_id" | "attendance_date" | "session_no">) {
+  return `${row.employee_id}|${row.attendance_date}|${row.session_no ?? 1}`;
+}
+
+function spansNextDay(clockIn: string, clockOut: string) {
+  return Boolean(clockIn && clockOut && clockOut <= clockIn);
 }
 
 function hhmm(value: string | null) {
@@ -80,6 +86,7 @@ export function AttendancesTable({
   const [bulkOut, setBulkOut] = useState("");
   const [reason, setReason] = useState("");
   const [saving, setSaving] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [overlay, setOverlay] = useState<{ stamp: AttendanceItem[]; rows: AttendanceItem[] } | null>(null);
   const sourceRows = overlay?.stamp === initialRows ? overlay.rows : initialRows;
 
@@ -218,28 +225,31 @@ export function AttendancesTable({
     setSelectedIds([]);
     setBulkIn("");
     setBulkOut("");
+    setConfirmOpen(false);
+    setEditMode(false);
   };
 
-  const saveEdits = async () => {
+  const requestSave = () => {
     if (dirtyRows.length === 0) return;
     if (reason.trim().length < 3) {
       toast.error("Alasan koreksi minimal 3 karakter");
       return;
     }
-    const missingIn = dirtyRows.find((row) => !clockOf(row).clockIn);
-    if (missingIn) {
-      toast.error(`Jam masuk wajib diisi untuk ${missingIn.full_name}`);
-      return;
-    }
-    const orderError = dirtyRows.find((row) => {
+    const invalid = dirtyRows.find((row) => {
       const times = clockOf(row);
-      return times.clockOut && times.clockOut <= times.clockIn;
+      if (!isCompleteHhmm(times.clockIn)) return true;
+      return Boolean(times.clockOut) && !isCompleteHhmm(times.clockOut);
     });
-    if (orderError) {
-      toast.error(`Jam keluar harus setelah jam masuk (${orderError.full_name})`);
+    if (invalid) {
+      toast.error(`Isi jam dalam format 24 jam HH:mm untuk ${invalid.full_name}`);
       return;
     }
+    setConfirmOpen(true);
+  };
 
+  const saveEdits = async () => {
+    if (dirtyRows.length === 0) return;
+    setConfirmOpen(false);
     setSaving(true);
     try {
       const res = await fetch("/api/attendances/bulk", {
@@ -252,8 +262,9 @@ export function AttendancesTable({
             return {
               employeeId: row.employee_id,
               attendanceDate: row.attendance_date,
+              sessionNo: row.session_no ?? 1,
               clockInAt: toWibStamp(row.attendance_date, times.clockIn),
-              clockOutAt: times.clockOut ? toWibStamp(row.attendance_date, times.clockOut) : null,
+              clockOutAt: times.clockOut ? clockOutStamp(row.attendance_date, times.clockIn, times.clockOut) : null,
             };
           }),
         }),
@@ -264,8 +275,8 @@ export function AttendancesTable({
         return;
       }
       const saved = new Map<string, { lateMinutes: number; payableMinutes: number }>(
-        (json.results ?? []).map((item: { employeeId: string; attendanceDate: string; lateMinutes: number; payableMinutes: number }) => [
-          `${item.employeeId}|${item.attendanceDate}`,
+        (json.results ?? []).map((item: { employeeId: string; attendanceDate: string; sessionNo?: number; lateMinutes: number; payableMinutes: number }) => [
+          `${item.employeeId}|${item.attendanceDate}|${item.sessionNo ?? 1}`,
           item,
         ]),
       );
@@ -301,6 +312,12 @@ export function AttendancesTable({
       key: "attendance_date",
       label: "Tanggal",
       width: "110px",
+      render: (row) => (
+        <span>
+          {row.attendance_date}
+          {Number(row.session_no) > 1 ? ` · sesi ${row.session_no}` : ""}
+        </span>
+      ),
     },
     {
       key: "full_name",
@@ -329,12 +346,11 @@ export function AttendancesTable({
       label: "Jam Masuk",
       render: (r) =>
         editMode ? (
-          <input
-            type="time"
-            aria-label={`Jam masuk ${r.full_name}`}
+          <Time24Input
+            ariaLabel={`Jam masuk ${r.full_name}`}
             className="min-h-10 w-[7.4rem] rounded-lg border border-gray-300 px-2 text-[13px]"
             value={clockOf(r).clockIn}
-            onChange={(e) => writeDraft(r, { clockIn: e.target.value })}
+            onChange={(value) => writeDraft(r, { clockIn: value })}
           />
         ) : (
           <span className="font-medium text-emerald-700">
@@ -347,16 +363,21 @@ export function AttendancesTable({
       label: "Jam Keluar",
       render: (r) =>
         editMode ? (
-          <input
-            type="time"
-            aria-label={`Jam keluar ${r.full_name}`}
-            className="min-h-10 w-[7.4rem] rounded-lg border border-gray-300 px-2 text-[13px]"
-            value={clockOf(r).clockOut}
-            onChange={(e) => writeDraft(r, { clockOut: e.target.value })}
-          />
+          <span className="inline-flex items-center gap-1">
+            <Time24Input
+              ariaLabel={`Jam keluar ${r.full_name}`}
+              className="min-h-10 w-[7.4rem] rounded-lg border border-gray-300 px-2 text-[13px]"
+              value={clockOf(r).clockOut}
+              onChange={(value) => writeDraft(r, { clockOut: value })}
+            />
+            {spansNextDay(clockOf(r).clockIn, clockOf(r).clockOut) && (
+              <span className="text-[11px] font-semibold text-sky-700">+1</span>
+            )}
+          </span>
         ) : (
           <span className="font-medium text-blue-700">
             {r.clock_out_time ? r.clock_out_time.slice(0, 5) : "-"}
+            {r.clock_in_time && r.clock_out_time && spansNextDay(r.clock_in_time.slice(0, 5), r.clock_out_time.slice(0, 5)) ? " +1" : ""}
           </span>
         ),
     },
@@ -461,8 +482,9 @@ export function AttendancesTable({
                   if (editMode) {
                     if (!confirmLeave()) return;
                     cancelEdits();
+                    return;
                   }
-                  setEditMode((v) => !v);
+                  setEditMode(true);
                 }}
                 className={`inline-flex min-h-10 items-center rounded-xl px-3 text-[13px] font-semibold ${
                   editMode ? "bg-amber-100 text-amber-900" : "border border-amber-600 bg-white text-amber-800"
@@ -621,14 +643,14 @@ export function AttendancesTable({
             <label className="text-[12px] font-semibold text-gray-600">
               Set jam masuk
               <div className="mt-1 flex gap-1">
-                <input type="time" value={bulkIn} onChange={(e) => setBulkIn(e.target.value)} className="min-h-10 w-full rounded-lg border px-2" />
+                <Time24Input value={bulkIn} onChange={setBulkIn} ariaLabel="Set jam masuk" className="min-h-10 w-full rounded-lg border px-2" />
                 <button type="button" className="rounded-lg bg-gray-100 px-2 text-[12px]" onClick={() => applyBulk("clockIn", bulkIn)}>Terapkan</button>
               </div>
             </label>
             <label className="text-[12px] font-semibold text-gray-600">
               Set jam keluar
               <div className="mt-1 flex gap-1">
-                <input type="time" value={bulkOut} onChange={(e) => setBulkOut(e.target.value)} className="min-h-10 w-full rounded-lg border px-2" />
+                <Time24Input value={bulkOut} onChange={setBulkOut} ariaLabel="Set jam keluar" className="min-h-10 w-full rounded-lg border px-2" />
                 <button type="button" className="rounded-lg bg-gray-100 px-2 text-[12px]" onClick={() => applyBulk("clockOut", bulkOut)}>Terapkan</button>
               </div>
             </label>
@@ -646,7 +668,7 @@ export function AttendancesTable({
             <button
               type="button"
               disabled={saving || dirtyRows.length === 0}
-              onClick={() => void saveEdits()}
+              onClick={requestSave}
               className={`${btnPrimary} disabled:opacity-40`}
             >
               {saving ? "Menyimpan..." : `Simpan ${dirtyRows.length} perubahan`}
@@ -654,6 +676,47 @@ export function AttendancesTable({
             <button type="button" onClick={cancelEdits} className={btnSecondary} disabled={saving}>
               Batal
             </button>
+          </div>
+        </div>
+      )}
+
+      {confirmOpen && (
+        <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/40 p-3 sm:items-center">
+          <div className="max-h-[80vh] w-full max-w-lg overflow-auto rounded-2xl bg-white p-4 shadow-xl">
+            <h2 className="text-[16px] font-bold text-gray-900">Konfirmasi menimpa kehadiran</h2>
+            <p className="mt-1 text-[12px] text-gray-500">
+              Bandingkan jam lama dan jam baru. Jam keluar yang lebih kecil dari jam masuk dicatat pada hari berikutnya (+1).
+            </p>
+            <ul className="mt-3 space-y-2 text-[13px]">
+              {dirtyRows.map((row) => {
+                const times = clockOf(row);
+                const oldIn = hhmm(row.clock_in_time) || "-";
+                const oldOut = hhmm(row.clock_out_time) || "-";
+                return (
+                  <li key={rowKey(row)} className="rounded-xl bg-gray-50 px-3 py-2">
+                    <div className="font-semibold text-gray-900">
+                      {row.full_name} · {row.attendance_date}
+                      {Number(row.session_no) > 1 ? ` · sesi ${row.session_no}` : ""}
+                    </div>
+                    <div className="text-gray-600">
+                      Masuk {oldIn} → {times.clockIn}
+                    </div>
+                    <div className="text-gray-600">
+                      Keluar {oldOut} → {times.clockOut || "-"}
+                      {spansNextDay(times.clockIn, times.clockOut) ? " +1" : ""}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button type="button" className={btnPrimary} disabled={saving} onClick={() => void saveEdits()}>
+                Timpa dan simpan
+              </button>
+              <button type="button" className={btnSecondary} disabled={saving} onClick={() => setConfirmOpen(false)}>
+                Kembali mengedit
+              </button>
+            </div>
           </div>
         </div>
       )}

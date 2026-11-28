@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { guard } from "@/lib/api/guard";
 import { getDb } from "@/lib/db";
 import { ownEmployeeId } from "@/lib/hrd/scope";
+import { openSessionHours, sessionSchema } from "@/lib/hrd/attendance-sessions";
 import { resolveSetting } from "@/lib/hrd/settings";
 import { getWibParts } from "@/lib/utils/date-wib";
 import { jsonSafe } from "@/lib/utils/serialize";
@@ -41,15 +42,51 @@ export async function GET() {
     radius_meter: number;
   };
 
-  const attRows = await sql`
-    SELECT id, attendance_date, clock_in_at, clock_out_at, clock_in_lat, clock_in_lng,
-           clock_out_lat, clock_out_lng, status, late_minutes, payable_minutes,
-           clock_in_status, outside_radius_note, late_reason
-    FROM attendances
-    WHERE employee_id = ${empId}::bigint AND attendance_date = ${today}::date
-    LIMIT 1
-  `;
-  const attendance = attRows[0] || null;
+  const hours = await openSessionHours(sql, today, {
+    employeeId: emp.id,
+    positionId: emp.position_id,
+    locationId: emp.location_id,
+    payGroupId: emp.pay_group_id,
+  });
+  const schema = await sessionSchema(sql);
+  const attRows =
+    schema === "legacy"
+      ? await sql`
+          SELECT id, to_char(attendance_date, 'YYYY-MM-DD') AS attendance_date, 1 AS session_no,
+                 clock_in_at, clock_out_at, late_minutes, payable_minutes, clock_in_status, outside_radius_note
+          FROM attendances
+          WHERE employee_id = ${empId}::bigint
+            AND (
+              attendance_date = ${today}::date
+              OR (clock_out_at IS NULL AND clock_in_at IS NOT NULL AND clock_in_at > now() - (${hours}::int * INTERVAL '1 hour'))
+            )
+          ORDER BY clock_in_at NULLS LAST, id
+        `
+      : await sql`
+          SELECT id, to_char(attendance_date, 'YYYY-MM-DD') AS attendance_date, COALESCE(session_no, 1) AS session_no,
+                 clock_in_at, clock_out_at, late_minutes, payable_minutes, clock_in_status, outside_radius_note
+          FROM attendances
+          WHERE employee_id = ${empId}::bigint
+            AND (
+              attendance_date = ${today}::date
+              OR (clock_out_at IS NULL AND clock_in_at IS NOT NULL AND clock_in_at > now() - (${hours}::int * INTERVAL '1 hour'))
+            )
+          ORDER BY clock_in_at NULLS LAST, COALESCE(session_no, 1), id
+        `;
+  const sessions = attRows as Array<{
+    id: string;
+    attendance_date: string;
+    session_no: number;
+    clock_in_at: string | null;
+    clock_out_at: string | null;
+    late_minutes: number;
+    payable_minutes: number;
+    clock_in_status: string;
+    outside_radius_note: string | null;
+  }>;
+  const openSession = sessions.find((row) => row.clock_in_at && !row.clock_out_at) ?? null;
+  const todaySessions = sessions.filter((row) => row.attendance_date === today);
+  const attendance = openSession ?? todaySessions[todaySessions.length - 1] ?? null;
 
   const asgRows = await sql`
     SELECT sa.id, st.code AS shift_code, st.name AS shift_name, st.shift_kind,
@@ -98,6 +135,9 @@ export async function GET() {
     jsonSafe({
       employee: emp,
       attendance,
+      openSession,
+      sessions,
+      multiSession: schema === "multi",
       assignment,
       today,
       nowWib,

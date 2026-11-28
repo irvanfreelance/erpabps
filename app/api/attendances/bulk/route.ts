@@ -17,6 +17,7 @@ const bulkSchema = z.object({
         attendanceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Tanggal tidak valid"),
         clockInAt: z.string().regex(wibStamp, "Jam masuk harus waktu WIB (+07:00)"),
         clockOutAt: z.string().regex(wibStamp, "Jam keluar harus waktu WIB (+07:00)").nullable().optional(),
+        sessionNo: z.number().int().min(1).max(20).optional(),
       }),
     )
     .min(1, "Pilih minimal satu perubahan")
@@ -37,12 +38,6 @@ export async function PATCH(req: Request) {
     if (!Number.isFinite(clockIn) || (clockOut != null && !Number.isFinite(clockOut))) {
       return NextResponse.json({ error: `Baris ${index + 1}: jam tidak dapat dibaca` }, { status: 400 });
     }
-    if (clockOut != null && clockOut <= clockIn) {
-      return NextResponse.json(
-        { error: `Baris ${index + 1}: jam keluar harus setelah jam masuk` },
-        { status: 400 },
-      );
-    }
   }
 
   const sql = getDb();
@@ -59,6 +54,7 @@ export async function PATCH(req: Request) {
         attendanceDate: row.attendanceDate,
         clockInAt: row.clockInAt,
         clockOutAt: row.clockOutAt ?? null,
+        sessionNo: row.sessionNo,
       })),
     );
     return NextResponse.json(jsonSafe({ ok: true, results }));

@@ -24,9 +24,10 @@ export async function GET(req?: Request) {
       e.id,
       e.full_name,
       e.employee_number,
-      COUNT(DISTINCT a.id)::int AS days_present,
-      COUNT(DISTINCT CASE WHEN COALESCE(a.late_minutes, 0) > 0 THEN a.id END)::int AS late_count,
+      COUNT(DISTINCT a.attendance_date)::int AS days_present,
+      COUNT(DISTINCT CASE WHEN COALESCE(a.late_minutes, 0) > 0 THEN a.attendance_date END)::int AS late_count,
       COALESCE(SUM(a.late_minutes), 0)::int AS late_minutes,
+      COALESCE(SUM(a.payable_minutes), 0)::int AS payable_minutes,
       (
         SELECT COUNT(*)::int FROM overtime_requests o
         WHERE o.employee_id = e.id AND o.status = 'approved'
