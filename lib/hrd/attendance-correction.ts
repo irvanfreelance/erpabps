@@ -1,0 +1,243 @@
+import type { SqlClient } from "@/lib/db";
+import { resolveSetting } from "@/lib/hrd/settings";
+import { calculateLateMinutes, parseTimeToSeconds } from "@/lib/utils/date-wib";
+
+export class CorrectionError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export type CorrectionInput = {
+  employeeId: string;
+  attendanceDate: string;
+  clockInAt: string;
+  clockOutAt: string | null;
+};
+
+export type CorrectionSaved = {
+  id: string;
+  employeeId: string;
+  attendanceDate: string;
+  lateMinutes: number;
+  payableMinutes: number;
+};
+
+type EmpRow = {
+  id: string;
+  employee_type: string | null;
+  position_id: string | null;
+  location_id: string | null;
+  pay_group_id: string | null;
+};
+
+function wibClock(iso: string) {
+  const match = iso.match(/T(\d{2}:\d{2}(?::\d{2})?)/);
+  if (!match) return "00:00:00";
+  return match[1].length === 5 ? `${match[1]}:00` : match[1];
+}
+
+function payableMinutes(clockInAt: string, clockOutAt: string | null) {
+  if (!clockOutAt) return 0;
+  const diff = Math.round((Date.parse(clockOutAt) - Date.parse(clockInAt)) / 60000);
+  return Math.max(0, diff);
+}
+
+/**
+ * Telat mengikuti clock-in: dapur dan shift backup tidak dipotong,
+ * mode "none" tidak dihitung, selain itu dibanding jam shift atau jam mulai office.
+ */
+export function lateMinutesForCorrection(input: {
+  employeeType: string | null;
+  backup: boolean;
+  lateMode: unknown;
+  startTime: string | null;
+  officeStart: string | null;
+  clockInAt: string;
+}) {
+  if (input.employeeType === "dapur" || input.backup || input.lateMode === "none") return 0;
+  let expected = input.startTime;
+  if (!expected && input.employeeType === "office") {
+    expected = input.officeStart || "08:00:00";
+  }
+  if (!expected) return 0;
+  return calculateLateMinutes(parseTimeToSeconds(wibClock(input.clockInAt)), parseTimeToSeconds(expected));
+}
+
+export async function saveAttendanceCorrections(
+  sql: SqlClient,
+  actorId: string,
+  reason: string,
+  rows: CorrectionInput[],
+): Promise<CorrectionSaved[]> {
+  if (!/^\d+$/.test(actorId)) throw new CorrectionError(400, "Pengguna pencatat tidak valid");
+  if (rows.length === 0) throw new CorrectionError(400, "Tidak ada baris yang disimpan");
+
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const key = `${row.employeeId}|${row.attendanceDate}`;
+    if (seen.has(key)) {
+      throw new CorrectionError(400, `Karyawan ${row.employeeId} pada ${row.attendanceDate} dikirim dua kali`);
+    }
+    seen.add(key);
+  }
+
+  const employeeIds = [...new Set(rows.map((row) => row.employeeId))];
+  const employees = (await sql`
+    SELECT id::text, employee_type, position_id::text, location_id::text, pay_group_id::text
+    FROM employees
+    WHERE id = ANY(${employeeIds}::bigint[])
+  `) as EmpRow[];
+  const byId = new Map(employees.map((emp) => [emp.id, emp]));
+  const missing = employeeIds.filter((id) => !byId.has(id));
+  if (missing.length > 0) {
+    throw new CorrectionError(400, "Ada karyawan yang tidak ditemukan");
+  }
+
+  const pairs = rows.map((row) => ({ employee_id: Number(row.employeeId), work_date: row.attendanceDate }));
+  const shifts = (await sql`
+    SELECT DISTINCT ON (sa.employee_id, sa.work_date)
+           sa.employee_id::text AS employee_id,
+           to_char(sa.work_date, 'YYYY-MM-DD') AS work_date,
+           st.shift_kind,
+           sa.is_backup,
+           COALESCE(sa.start_time::text, st.start_time::text) AS start_time
+    FROM shift_assignments sa
+    JOIN shift_templates st ON st.id = sa.shift_template_id
+    JOIN jsonb_to_recordset(${JSON.stringify(pairs)}::jsonb) AS p(employee_id bigint, work_date date)
+      ON sa.employee_id = p.employee_id AND sa.work_date = p.work_date
+    ORDER BY sa.employee_id, sa.work_date, sa.id DESC
+  `) as Array<{
+    employee_id: string;
+    work_date: string;
+    shift_kind: string | null;
+    is_backup: boolean;
+    start_time: string | null;
+  }>;
+  const shiftByKey = new Map(shifts.map((shift) => [`${shift.employee_id}|${shift.work_date}`, shift]));
+
+  const lateCache = new Map<string, unknown>();
+  const officeCache = new Map<string, string | null>();
+  const payload = [];
+
+  for (const row of rows) {
+    const emp = byId.get(row.employeeId)!;
+    const shift = shiftByKey.get(`${row.employeeId}|${row.attendanceDate}`);
+    const lateKey = `${emp.id}|${row.attendanceDate}`;
+    if (!lateCache.has(lateKey)) {
+      const resolved = await resolveSetting(sql, "attendance.late_deduction_mode", row.attendanceDate, {
+        employeeId: emp.id,
+        positionId: emp.position_id,
+        locationId: emp.location_id,
+        payGroupId: emp.pay_group_id,
+      });
+      lateCache.set(lateKey, resolved.value);
+    }
+    let officeStart: string | null = null;
+    if (emp.employee_type === "office" && !shift?.start_time) {
+      if (!officeCache.has(lateKey)) {
+        const resolved = await resolveSetting(sql, "office.work_start_time", row.attendanceDate, {
+          employeeId: emp.id,
+          positionId: emp.position_id,
+          locationId: emp.location_id,
+        });
+        officeCache.set(lateKey, resolved.value == null ? null : String(resolved.value));
+      }
+      officeStart = officeCache.get(lateKey) ?? null;
+    }
+    const lateMinutes = lateMinutesForCorrection({
+      employeeType: emp.employee_type,
+      backup: Boolean(shift?.is_backup) || shift?.shift_kind === "backup",
+      lateMode: lateCache.get(lateKey),
+      startTime: shift?.start_time ?? null,
+      officeStart,
+      clockInAt: row.clockInAt,
+    });
+    payload.push({
+      employee_id: Number(row.employeeId),
+      location_id: emp.location_id ? Number(emp.location_id) : null,
+      attendance_date: row.attendanceDate,
+      clock_in_at: row.clockInAt,
+      clock_out_at: row.clockOutAt,
+      late_minutes: lateMinutes,
+      payable_minutes: payableMinutes(row.clockInAt, row.clockOutAt),
+      reason,
+    });
+  }
+
+  const saved = (await sql`
+    WITH input AS (
+      SELECT *
+      FROM jsonb_to_recordset(${JSON.stringify(payload)}::jsonb) AS x(
+        employee_id bigint,
+        location_id bigint,
+        attendance_date date,
+        clock_in_at timestamptz,
+        clock_out_at timestamptz,
+        late_minutes int,
+        payable_minutes int,
+        reason text
+      )
+    ),
+    upserted AS (
+      INSERT INTO attendances (
+        employee_id, location_id, attendance_date, clock_in_at, clock_out_at,
+        status, clock_in_status, backdate_reason, recorded_by, late_minutes, payable_minutes
+      )
+      SELECT employee_id, location_id, attendance_date, clock_in_at, clock_out_at,
+             'present', 'hr_backdate', reason, ${actorId}::bigint, late_minutes, payable_minutes
+      FROM input
+      ON CONFLICT (employee_id, attendance_date) DO UPDATE SET
+        clock_in_at = EXCLUDED.clock_in_at,
+        clock_out_at = EXCLUDED.clock_out_at,
+        clock_in_status = 'hr_backdate',
+        backdate_reason = EXCLUDED.backdate_reason,
+        recorded_by = EXCLUDED.recorded_by,
+        late_minutes = EXCLUDED.late_minutes,
+        payable_minutes = EXCLUDED.payable_minutes,
+        updated_at = now()
+      RETURNING id, employee_id, attendance_date, late_minutes, payable_minutes
+    ),
+    audited AS (
+      INSERT INTO audit_logs (user_id, action, entity_type, entity_id, value_after, source)
+      SELECT ${actorId}::bigint, 'backdate', 'attendance', upserted.id,
+             jsonb_build_object(
+               'reason', input.reason,
+               'clock_in_at', input.clock_in_at,
+               'clock_out_at', input.clock_out_at,
+               'late_minutes', upserted.late_minutes,
+               'payable_minutes', upserted.payable_minutes,
+               'attendance_date', to_char(upserted.attendance_date, 'YYYY-MM-DD')
+             ),
+             'web_app'
+      FROM upserted
+      JOIN input
+        ON input.employee_id = upserted.employee_id
+       AND input.attendance_date = upserted.attendance_date
+      RETURNING entity_id
+    )
+    SELECT upserted.id::text AS id,
+           upserted.employee_id::text AS employee_id,
+           to_char(upserted.attendance_date, 'YYYY-MM-DD') AS attendance_date,
+           upserted.late_minutes,
+           upserted.payable_minutes
+    FROM upserted
+    WHERE (SELECT count(*) FROM audited) = (SELECT count(*) FROM upserted)
+  `) as Array<{
+    id: string;
+    employee_id: string;
+    attendance_date: string;
+    late_minutes: number;
+    payable_minutes: number;
+  }>;
+
+  return saved.map((row) => ({
+    id: row.id,
+    employeeId: row.employee_id,
+    attendanceDate: row.attendance_date,
+    lateMinutes: Number(row.late_minutes),
+    payableMinutes: Number(row.payable_minutes),
+  }));
+}

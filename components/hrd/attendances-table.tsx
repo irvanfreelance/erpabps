@@ -1,6 +1,9 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { toast } from "sonner";
 import { Download, Filter, RotateCcw, Search, Upload } from "lucide-react";
 import { DataTable, type Column } from "@/components/data-table/data-table";
 import { downloadXlsx } from "@/lib/utils/export-xlsx";
@@ -30,17 +33,35 @@ export type AttendanceItem = {
   shift_name: string | null;
 };
 
+type TimeDraft = { clockIn: string; clockOut: string };
+
+function rowKey(row: AttendanceItem) {
+  return `${row.employee_id}|${row.attendance_date}`;
+}
+
+function hhmm(value: string | null) {
+  return value ? value.slice(0, 5) : "";
+}
+
+function toWibStamp(date: string, time: string) {
+  const clock = time.length === 5 ? `${time}:00` : time;
+  return `${date}T${clock}+07:00`;
+}
+
 export function AttendancesTable({
   initialRows,
   locations = [],
   employeeTypes = [],
   isSuperadmin = false,
+  canCorrect = false,
 }: {
   initialRows: AttendanceItem[];
   locations?: { id: string; name: string }[];
   employeeTypes?: { code: string; name: string }[];
   isSuperadmin?: boolean;
+  canCorrect?: boolean;
 }) {
+  const router = useRouter();
   // Advanced Filter States
   const [searchTerm, setSearchTerm] = useState("");
   const [filterStartDate, setFilterStartDate] = useState("");
@@ -52,10 +73,19 @@ export function AttendancesTable({
 
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [openFingerprintModal, setOpenFingerprintModal] = useState(false);
+  const [editMode, setEditMode] = useState(false);
+  const [drafts, setDrafts] = useState<Record<string, TimeDraft>>({});
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkIn, setBulkIn] = useState("");
+  const [bulkOut, setBulkOut] = useState("");
+  const [reason, setReason] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [overlay, setOverlay] = useState<{ stamp: AttendanceItem[]; rows: AttendanceItem[] } | null>(null);
+  const sourceRows = overlay?.stamp === initialRows ? overlay.rows : initialRows;
 
   // Client-side filtering across fields
   const filteredData = useMemo(() => {
-    return initialRows.filter((row) => {
+    return sourceRows.filter((row) => {
       // 1. Search term (Nama, NIK, Keterangan)
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
@@ -89,7 +119,7 @@ export function AttendancesTable({
       return true;
     });
   }, [
-    initialRows,
+    sourceRows,
     searchTerm,
     filterStartDate,
     filterEndDate,
@@ -107,6 +137,163 @@ export function AttendancesTable({
     setFilterLocation("");
     setFilterRadiusStatus("");
     setFilterLate("");
+  };
+
+  const clockOf = (row: AttendanceItem) => {
+    const draft = drafts[rowKey(row)];
+    return {
+      clockIn: draft?.clockIn ?? hhmm(row.clock_in_time),
+      clockOut: draft?.clockOut ?? hhmm(row.clock_out_time),
+    };
+  };
+
+  const isDirty = (row: AttendanceItem) => {
+    const draft = drafts[rowKey(row)];
+    if (!draft) return false;
+    return draft.clockIn !== hhmm(row.clock_in_time) || draft.clockOut !== hhmm(row.clock_out_time);
+  };
+
+  const dirtyRows = useMemo(
+    () =>
+      sourceRows.filter((row) => {
+        const draft = drafts[rowKey(row)];
+        if (!draft) return false;
+        return draft.clockIn !== hhmm(row.clock_in_time) || draft.clockOut !== hhmm(row.clock_out_time);
+      }),
+    [sourceRows, drafts],
+  );
+
+  const confirmLeave = () => {
+    if (dirtyRows.length === 0) return true;
+    return window.confirm("Ada koreksi yang belum disimpan. Lanjutkan tanpa menyimpan?");
+  };
+
+  useEffect(() => {
+    const onLeave = (event: BeforeUnloadEvent) => {
+      if (dirtyRows.length === 0) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onLeave);
+    return () => window.removeEventListener("beforeunload", onLeave);
+  }, [dirtyRows.length]);
+
+  const writeDraft = (row: AttendanceItem, patch: Partial<TimeDraft>) => {
+    setDrafts((prev) => {
+      const current = prev[rowKey(row)] ?? {
+        clockIn: hhmm(row.clock_in_time),
+        clockOut: hhmm(row.clock_out_time),
+      };
+      return { ...prev, [rowKey(row)]: { ...current, ...patch } };
+    });
+  };
+
+  const applyBulk = (field: keyof TimeDraft, value: string) => {
+    if (!value) {
+      toast.error("Isi jam yang akan diterapkan");
+      return;
+    }
+    const chosen = new Set(selectedIds);
+    if (chosen.size === 0) {
+      toast.error("Pilih baris terlebih dahulu");
+      return;
+    }
+    setDrafts((prev) => {
+      const next = { ...prev };
+      for (const row of sourceRows) {
+        if (!chosen.has(String(row.id))) continue;
+        const current = next[rowKey(row)] ?? {
+          clockIn: hhmm(row.clock_in_time),
+          clockOut: hhmm(row.clock_out_time),
+        };
+        next[rowKey(row)] = { ...current, [field]: value };
+      }
+      return next;
+    });
+  };
+
+  const cancelEdits = () => {
+    setDrafts({});
+    setReason("");
+    setSelectedIds([]);
+    setBulkIn("");
+    setBulkOut("");
+  };
+
+  const saveEdits = async () => {
+    if (dirtyRows.length === 0) return;
+    if (reason.trim().length < 3) {
+      toast.error("Alasan koreksi minimal 3 karakter");
+      return;
+    }
+    const missingIn = dirtyRows.find((row) => !clockOf(row).clockIn);
+    if (missingIn) {
+      toast.error(`Jam masuk wajib diisi untuk ${missingIn.full_name}`);
+      return;
+    }
+    const orderError = dirtyRows.find((row) => {
+      const times = clockOf(row);
+      return times.clockOut && times.clockOut <= times.clockIn;
+    });
+    if (orderError) {
+      toast.error(`Jam keluar harus setelah jam masuk (${orderError.full_name})`);
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const res = await fetch("/api/attendances/bulk", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          reason: reason.trim(),
+          rows: dirtyRows.map((row) => {
+            const times = clockOf(row);
+            return {
+              employeeId: row.employee_id,
+              attendanceDate: row.attendance_date,
+              clockInAt: toWibStamp(row.attendance_date, times.clockIn),
+              clockOutAt: times.clockOut ? toWibStamp(row.attendance_date, times.clockOut) : null,
+            };
+          }),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(typeof json.error === "string" ? json.error : "Koreksi ditolak");
+        return;
+      }
+      const saved = new Map<string, { lateMinutes: number; payableMinutes: number }>(
+        (json.results ?? []).map((item: { employeeId: string; attendanceDate: string; lateMinutes: number; payableMinutes: number }) => [
+          `${item.employeeId}|${item.attendanceDate}`,
+          item,
+        ]),
+      );
+      setOverlay({
+        stamp: initialRows,
+        rows: sourceRows.map((row) => {
+          const times = clockOf(row);
+          const hit = saved.get(rowKey(row));
+          if (!hit) return row;
+          return {
+            ...row,
+            clock_in_time: `${times.clockIn}:00`,
+            clock_out_time: times.clockOut ? `${times.clockOut}:00` : null,
+            late_minutes: hit.lateMinutes,
+            payable_minutes: hit.payableMinutes,
+            clock_in_status: "hr_backdate",
+            backdate_reason: reason.trim(),
+          };
+        }),
+      });
+      cancelEdits();
+      toast.success("Koreksi kehadiran disimpan");
+      router.refresh();
+    } catch {
+      toast.error("Terjadi kesalahan jaringan. Tidak ada yang dipastikan tersimpan.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   const columns: Column<AttendanceItem>[] = [
@@ -140,20 +327,38 @@ export function AttendancesTable({
     {
       key: "clock_in_time",
       label: "Jam Masuk",
-      render: (r) => (
-        <span className="font-medium text-emerald-700">
-          {r.clock_in_time ? r.clock_in_time.slice(0, 5) : "-"}
-        </span>
-      ),
+      render: (r) =>
+        editMode ? (
+          <input
+            type="time"
+            aria-label={`Jam masuk ${r.full_name}`}
+            className="min-h-10 w-[7.4rem] rounded-lg border border-gray-300 px-2 text-[13px]"
+            value={clockOf(r).clockIn}
+            onChange={(e) => writeDraft(r, { clockIn: e.target.value })}
+          />
+        ) : (
+          <span className="font-medium text-emerald-700">
+            {r.clock_in_time ? r.clock_in_time.slice(0, 5) : "-"}
+          </span>
+        ),
     },
     {
       key: "clock_out_time",
       label: "Jam Keluar",
-      render: (r) => (
-        <span className="font-medium text-blue-700">
-          {r.clock_out_time ? r.clock_out_time.slice(0, 5) : "-"}
-        </span>
-      ),
+      render: (r) =>
+        editMode ? (
+          <input
+            type="time"
+            aria-label={`Jam keluar ${r.full_name}`}
+            className="min-h-10 w-[7.4rem] rounded-lg border border-gray-300 px-2 text-[13px]"
+            value={clockOf(r).clockOut}
+            onChange={(e) => writeDraft(r, { clockOut: e.target.value })}
+          />
+        ) : (
+          <span className="font-medium text-blue-700">
+            {r.clock_out_time ? r.clock_out_time.slice(0, 5) : "-"}
+          </span>
+        ),
     },
     {
       key: "late_minutes",
@@ -247,7 +452,35 @@ export function AttendancesTable({
           />
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {canCorrect && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  if (editMode) {
+                    if (!confirmLeave()) return;
+                    cancelEdits();
+                  }
+                  setEditMode((v) => !v);
+                }}
+                className={`inline-flex min-h-10 items-center rounded-xl px-3 text-[13px] font-semibold ${
+                  editMode ? "bg-amber-100 text-amber-900" : "border border-amber-600 bg-white text-amber-800"
+                }`}
+              >
+                Mode Koreksi
+              </button>
+              <Link
+                href="/attendances/backdate"
+                onClick={(e) => {
+                  if (!confirmLeave()) e.preventDefault();
+                }}
+                className="inline-flex min-h-10 items-center rounded-xl border border-gray-300 px-3 text-[13px] font-semibold text-gray-700"
+              >
+                Tambah tanggal kosong
+              </Link>
+            </>
+          )}
           {isSuperadmin && (
             <button
               type="button"
@@ -370,10 +603,70 @@ export function AttendancesTable({
         </div>
       )}
 
+      {editMode && (
+        <div className="sticky bottom-2 z-30 space-y-3 rounded-2xl border border-amber-200 bg-white p-3 shadow-lg">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
+            <span className="font-semibold text-amber-900">
+              {dirtyRows.length} perubahan belum disimpan · {selectedIds.length} baris dipilih
+            </span>
+            <button
+              type="button"
+              className="text-[12px] font-semibold text-[var(--primary)]"
+              onClick={() => setSelectedIds(filteredData.map((row) => String(row.id)))}
+            >
+              Pilih semua hasil filter ({filteredData.length})
+            </button>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="text-[12px] font-semibold text-gray-600">
+              Set jam masuk
+              <div className="mt-1 flex gap-1">
+                <input type="time" value={bulkIn} onChange={(e) => setBulkIn(e.target.value)} className="min-h-10 w-full rounded-lg border px-2" />
+                <button type="button" className="rounded-lg bg-gray-100 px-2 text-[12px]" onClick={() => applyBulk("clockIn", bulkIn)}>Terapkan</button>
+              </div>
+            </label>
+            <label className="text-[12px] font-semibold text-gray-600">
+              Set jam keluar
+              <div className="mt-1 flex gap-1">
+                <input type="time" value={bulkOut} onChange={(e) => setBulkOut(e.target.value)} className="min-h-10 w-full rounded-lg border px-2" />
+                <button type="button" className="rounded-lg bg-gray-100 px-2 text-[12px]" onClick={() => applyBulk("clockOut", bulkOut)}>Terapkan</button>
+              </div>
+            </label>
+            <label className="text-[12px] font-semibold text-gray-600 sm:col-span-2">
+              Alasan koreksi
+              <input
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="Wajib, dipakai untuk semua baris yang disimpan"
+                className="mt-1 min-h-10 w-full rounded-lg border px-2 text-[13px] font-normal"
+              />
+            </label>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={saving || dirtyRows.length === 0}
+              onClick={() => void saveEdits()}
+              className={`${btnPrimary} disabled:opacity-40`}
+            >
+              {saving ? "Menyimpan..." : `Simpan ${dirtyRows.length} perubahan`}
+            </button>
+            <button type="button" onClick={cancelEdits} className={btnSecondary} disabled={saving}>
+              Batal
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* List Table with Pagination */}
       <DataTable
         data={filteredData}
         columns={columns}
+        selectable={editMode}
+        selectedIds={selectedIds}
+        onSelectionChange={setSelectedIds}
+        rowClassName={(row) => (isDirty(row) ? "bg-amber-50" : "")}
+        beforePageChange={confirmLeave}
         exportFilename={`Rekap_Kehadiran_${new Date().toISOString().slice(0, 10)}`}
       />
 

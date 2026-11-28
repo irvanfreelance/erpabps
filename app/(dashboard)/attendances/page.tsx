@@ -3,7 +3,9 @@ import { GET as listLocations } from "@/app/api/locations/route";
 import { GET as listEmployeeTypes } from "@/app/api/employee-types/route";
 import { AttendancesTable, type AttendanceItem } from "@/components/hrd/attendances-table";
 import { fromRoute, internalRequest } from "@/lib/api/from-route";
+import { checkPermission } from "@/lib/auth/rbac";
 import { getServerSession } from "@/lib/auth/session";
+import type { Role } from "@/types/auth";
 
 export const metadata = { title: "Daftar Kehadiran Karyawan" };
 
@@ -31,6 +33,7 @@ export default async function Page() {
         locations={locs.rows}
         employeeTypes={types.rows}
         isSuperadmin={session?.user.role === "superadmin"}
+        canCorrect={session ? checkPermission(session.user.role as Role, "attendances.backdate", "approve") : false}
       />
     </div>
   );
