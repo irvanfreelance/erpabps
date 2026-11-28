@@ -27,7 +27,7 @@ export async function GET(req?: Request) {
       COUNT(DISTINCT a.attendance_date)::int AS days_present,
       COUNT(DISTINCT CASE WHEN COALESCE(a.late_minutes, 0) > 0 THEN a.attendance_date END)::int AS late_count,
       COALESCE(SUM(a.late_minutes), 0)::int AS late_minutes,
-      COALESCE(SUM(a.payable_minutes), 0)::int AS payable_minutes,
+      COALESCE(SUM(CASE WHEN COALESCE(a.payable_minutes,0) > 0 THEN a.payable_minutes WHEN a.clock_in_at IS NOT NULL AND a.clock_out_at IS NOT NULL THEN GREATEST(0, ROUND(EXTRACT(EPOCH FROM (a.clock_out_at - a.clock_in_at))/60))::int ELSE 0 END),0)::int AS payable_minutes,
       (
         SELECT COUNT(*)::int FROM overtime_requests o
         WHERE o.employee_id = e.id AND o.status = 'approved'
@@ -62,7 +62,7 @@ export async function GET(req?: Request) {
       a.clock_in_at,
       a.clock_out_at,
       COALESCE(a.late_minutes, 0)::int AS late_minutes,
-      COALESCE(a.payable_minutes, 0)::int AS payable_minutes,
+      COALESCE(CASE WHEN COALESCE(a.payable_minutes,0) > 0 THEN a.payable_minutes WHEN a.clock_in_at IS NOT NULL AND a.clock_out_at IS NOT NULL THEN GREATEST(0, ROUND(EXTRACT(EPOCH FROM (a.clock_out_at - a.clock_in_at))/60))::int ELSE 0 END, 0)::int AS payable_minutes,
       a.status
     FROM attendances a
     JOIN employees e ON e.id = a.employee_id

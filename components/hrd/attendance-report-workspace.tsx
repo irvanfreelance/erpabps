@@ -11,6 +11,7 @@ export type AttendanceRecapRow = {
   days_present: number;
   late_count: number;
   late_minutes: number;
+  payable_minutes: number;
   overtime_count: number;
   overtime_hours: string | number;
   leave_count: number;
@@ -87,6 +88,7 @@ export function AttendanceReportWorkspace({
     { key: "days_present", label: "Hadir (Hari)", numeric: true },
     { key: "late_count", label: "Count Telat", numeric: true },
     { key: "late_minutes", label: "Menit Telat", numeric: true },
+    { key: "payable_minutes", label: "Durasi (mnt)", numeric: true },
     { key: "overtime_count", label: "Count Lembur", numeric: true },
     { key: "overtime_hours", label: "Jam Lembur", numeric: true },
     { key: "leave_count", label: "Cuti / Izin", numeric: true },
