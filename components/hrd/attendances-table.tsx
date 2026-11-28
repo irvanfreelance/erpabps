@@ -81,6 +81,7 @@ export function AttendancesTable({
   const [openFingerprintModal, setOpenFingerprintModal] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, TimeDraft>>({});
+  const [deletedIds, setDeletedIds] = useState<string[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkIn, setBulkIn] = useState("");
   const [bulkOut, setBulkOut] = useState("");
@@ -163,12 +164,14 @@ export function AttendancesTable({
   const dirtyRows = useMemo(
     () =>
       sourceRows.filter((row) => {
+        if (deletedIds.includes(String(row.id))) return false;
         const draft = drafts[rowKey(row)];
         if (!draft) return false;
         return draft.clockIn !== hhmm(row.clock_in_time) || draft.clockOut !== hhmm(row.clock_out_time);
       }),
-    [sourceRows, drafts],
+    [sourceRows, drafts, deletedIds],
   );
+  const totalChanges = dirtyRows.length + deletedIds.length;
 
   const confirmLeave = () => {
     if (dirtyRows.length === 0) return true;
@@ -221,6 +224,7 @@ export function AttendancesTable({
 
   const cancelEdits = () => {
     setDrafts({});
+    setDeletedIds([]);
     setReason("");
     setSelectedIds([]);
     setBulkIn("");
@@ -229,8 +233,12 @@ export function AttendancesTable({
     setEditMode(false);
   };
 
+  const toggleDelete = (id: string) => {
+    setDeletedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+  };
+
   const requestSave = () => {
-    if (dirtyRows.length === 0) return;
+    if (totalChanges === 0) return;
     if (reason.trim().length < 3) {
       toast.error("Alasan koreksi minimal 3 karakter");
       return;
@@ -248,7 +256,7 @@ export function AttendancesTable({
   };
 
   const saveEdits = async () => {
-    if (dirtyRows.length === 0) return;
+    if (totalChanges === 0) return;
     setConfirmOpen(false);
     setSaving(true);
     try {
@@ -267,6 +275,7 @@ export function AttendancesTable({
               clockOutAt: times.clockOut ? clockOutStamp(row.attendance_date, times.clockIn, times.clockOut) : null,
             };
           }),
+          deleteIds: deletedIds,
         }),
       });
       const json = await res.json().catch(() => ({}));
@@ -280,22 +289,25 @@ export function AttendancesTable({
           item,
         ]),
       );
+      const deletedSet = new Set(deletedIds);
       setOverlay({
         stamp: initialRows,
-        rows: sourceRows.map((row) => {
-          const times = clockOf(row);
-          const hit = saved.get(rowKey(row));
-          if (!hit) return row;
-          return {
-            ...row,
-            clock_in_time: `${times.clockIn}:00`,
-            clock_out_time: times.clockOut ? `${times.clockOut}:00` : null,
-            late_minutes: hit.lateMinutes,
-            payable_minutes: hit.payableMinutes,
-            clock_in_status: "hr_backdate",
-            backdate_reason: reason.trim(),
-          };
-        }),
+        rows: sourceRows
+          .filter((row) => !deletedSet.has(String(row.id)))
+          .map((row) => {
+            const times = clockOf(row);
+            const hit = saved.get(rowKey(row));
+            if (!hit) return row;
+            return {
+              ...row,
+              clock_in_time: `${times.clockIn}:00`,
+              clock_out_time: times.clockOut ? `${times.clockOut}:00` : null,
+              late_minutes: hit.lateMinutes,
+              payable_minutes: hit.payableMinutes,
+              clock_in_status: "hr_backdate",
+              backdate_reason: reason.trim(),
+            };
+          }),
       });
       cancelEdits();
       toast.success("Koreksi kehadiran disimpan");
@@ -427,6 +439,19 @@ export function AttendancesTable({
             <div className="text-[11px] text-gray-500 italic max-w-xs truncate" title={r.outside_radius_note}>
               Ket: {r.outside_radius_note}
             </div>
+          )}
+          {editMode && (
+            <button
+              type="button"
+              onClick={() => toggleDelete(String(r.id))}
+              className={`mt-1 self-start rounded px-2 py-0.5 text-[11px] font-semibold ${
+                deletedIds.includes(String(r.id))
+                  ? "bg-red-600 text-white"
+                  : "border border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
+              }`}
+            >
+              {deletedIds.includes(String(r.id)) ? "Akan dihapus (Batal)" : "Hapus baris"}
+            </button>
           )}
         </div>
       ),
@@ -629,7 +654,7 @@ export function AttendancesTable({
         <div className="sticky bottom-2 z-30 space-y-3 rounded-2xl border border-amber-200 bg-white p-3 shadow-lg">
           <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
             <span className="font-semibold text-amber-900">
-              {dirtyRows.length} perubahan belum disimpan · {selectedIds.length} baris dipilih
+              {totalChanges} perubahan belum disimpan · {selectedIds.length} baris dipilih
             </span>
             <button
               type="button"
@@ -667,11 +692,11 @@ export function AttendancesTable({
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              disabled={saving || dirtyRows.length === 0}
+              disabled={saving || totalChanges === 0}
               onClick={requestSave}
               className={`${btnPrimary} disabled:opacity-40`}
             >
-              {saving ? "Menyimpan..." : `Simpan ${dirtyRows.length} perubahan`}
+              {saving ? "Menyimpan..." : `Simpan ${totalChanges} perubahan`}
             </button>
             <button type="button" onClick={cancelEdits} className={btnSecondary} disabled={saving}>
               Batal
