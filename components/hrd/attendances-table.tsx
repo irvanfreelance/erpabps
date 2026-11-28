@@ -241,7 +241,7 @@ export function AttendancesTable({
       return Boolean(times.clockOut) && !isCompleteHhmm(times.clockOut);
     });
     if (invalid) {
-      toast.error(`Isi jam dalam format 24 jam HH:mm untuk ${invalid.full_name}`);
+      toast.error(`Isi jam dalam format 24 jam HH:mm untuk ${invalid.full_name} (${invalid.attendance_date})`);
       return;
     }
     setConfirmOpen(true);
