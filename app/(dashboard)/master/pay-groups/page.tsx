@@ -1,6 +1,6 @@
 import { GET as list } from "@/app/api/pay-groups/route";
 import { SimpleCreate } from "@/components/hrd/simple-create";
-import { DataTable } from "@/components/data-table/data-table";
+import { MasterCrudTable } from "@/components/hrd/master-crud-table";
 import { fromRoute } from "@/lib/api/from-route";
 
 export const metadata = { title: "Kelompok gaji" };
@@ -21,13 +21,19 @@ export default async function Page() {
           { name: "payFrequency", label: "weekly/monthly" },
         ]}
       />
-      <DataTable
+      <MasterCrudTable
+        endpoint="/api/pay-groups"
         data={rows}
         columns={[
           { key: "code", label: "Kode" },
           { key: "name", label: "Nama" },
           { key: "pay_frequency", label: "Frekuensi" },
           { key: "payday_day", label: "Payday" },
+        ]}
+        fields={[
+          { name: "code", label: "Kode" },
+          { name: "name", label: "Nama" },
+          { name: "payFrequency", label: "Frekuensi", rowKey: "pay_frequency", options: ["weekly", "monthly"] },
         ]}
       />
     </div>

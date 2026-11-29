@@ -69,10 +69,12 @@ export function EmployeesWorkspace({
   rows,
   canManage = false,
   isSuperadmin = false,
+  salaryComponents = [],
 }: {
   rows: Row[];
   canManage?: boolean;
   isSuperadmin?: boolean;
+  salaryComponents?: { code: string; name: string }[];
 }) {
   const router = useRouter();
   const fileRef = useRef<HTMLInputElement>(null);
@@ -387,6 +389,32 @@ export function EmployeesWorkspace({
                 ),
             },
             { key: "record_status", label: "Status", width: "5rem" },
+            ...(isSuperadmin
+              ? [
+                  ...salaryComponents.map((sc) => ({
+                    key: `comp_${sc.code}`,
+                    label: sc.name,
+                    money: true,
+                    width: "8.5rem",
+                    render: (r: Row) => {
+                      const val = (r as Record<string, unknown>)[`comp_${sc.code}`];
+                      return val !== undefined && val !== null && val !== ""
+                        ? `Rp ${Number(val).toLocaleString("id-ID")}`
+                        : "—";
+                    },
+                  })),
+                  {
+                    key: "total_bruto",
+                    label: "Total Bruto",
+                    money: true,
+                    width: "9rem",
+                    render: (r: Row) => {
+                      const val = (r as Record<string, unknown>).total_bruto;
+                      return `Rp ${Number(val ?? 0).toLocaleString("id-ID")}`;
+                    },
+                  },
+                ]
+              : []),
             ...(isSuperadmin
               ? [
                   {

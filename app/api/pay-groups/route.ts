@@ -38,3 +38,36 @@ export async function POST(req: Request) {
   await logAudit({ userId: g.session!.user.id, action: "create", entityType: "pay_group", entityId: String((rows[0] as { id: string }).id) });
   return NextResponse.json(jsonSafe(rows[0]));
 }
+
+export async function PATCH(req: Request) {
+  const g = await guard("pay-groups", "update");
+  if (g.error) return g.error;
+  const parsed = schema.extend({ id: z.string().min(1) }).safeParse(await req.json());
+  if (!parsed.success) return zodError(parsed.error);
+  const weekly = parsed.data.payFrequency === "weekly";
+  const sql = getDb();
+  const rows = await sql`
+    UPDATE pay_groups
+    SET code = ${parsed.data.code},
+        name = ${parsed.data.name},
+        pay_frequency = ${parsed.data.payFrequency},
+        week_start_dow = ${weekly ? 6 : null},
+        payday_day = ${weekly ? null : 1}
+    WHERE id = ${parsed.data.id}::bigint
+    RETURNING id, code, name, pay_frequency, payday_day
+  `;
+  if (!rows[0]) return NextResponse.json({ error: "Kelompok gaji tidak ditemukan" }, { status: 404 });
+  await logAudit({ userId: g.session!.user.id, action: "update", entityType: "pay_group", entityId: parsed.data.id });
+  return NextResponse.json(jsonSafe(rows[0]));
+}
+
+export async function DELETE(req: Request) {
+  const g = await guard("pay-groups", "update");
+  if (g.error) return g.error;
+  const id = new URL(req.url).searchParams.get("id");
+  if (!id || !/^\d+$/.test(id)) return NextResponse.json({ error: "ID tidak valid" }, { status: 400 });
+  const sql = getDb();
+  await sql`DELETE FROM pay_groups WHERE id = ${id}::bigint`;
+  await logAudit({ userId: g.session!.user.id, action: "delete", entityType: "pay_group", entityId: id });
+  return NextResponse.json({ ok: true });
+}

@@ -10,6 +10,14 @@ import { componentQtyLabel } from "@/lib/hrd/component-qty";
 import { Modal } from "@/components/hrd/modal";
 import { btnPrimary, btnSecondary } from "@/components/ui/button";
 
+function fmtMinutes(minutes: number) {
+  const mins = Math.max(0, Math.round(Number(minutes || 0)));
+  if (mins < 60) return `${mins} mnt`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `${mins} mnt (${h} jam ${m} mnt)` : `${mins} mnt (${h} jam)`;
+}
+
 export function PayslipsTable({ rows }: { rows: PayslipItem[] }) {
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const [selectedSlip, setSelectedSlip] = useState<{ item: PayslipItem; details: PayslipDetail[] } | null>(null);
@@ -127,7 +135,7 @@ export function PayslipsTable({ rows }: { rows: PayslipItem[] }) {
       key: "payable_minutes",
       label: "Menit Hadir",
       numeric: true,
-      render: (row) => `${row.payable_minutes} mnt (${Math.round(row.payable_minutes / 60)} jam)`,
+      render: (row) => fmtMinutes(row.payable_minutes),
     },
     {
       key: "late_minutes",
@@ -135,7 +143,7 @@ export function PayslipsTable({ rows }: { rows: PayslipItem[] }) {
       numeric: true,
       render: (row) =>
         row.late_minutes > 0 ? (
-          <span className="font-semibold text-rose-600">{row.late_minutes} mnt</span>
+          <span className="font-semibold text-rose-600">{fmtMinutes(row.late_minutes)}</span>
         ) : (
           <span className="text-gray-400">0 mnt</span>
         ),

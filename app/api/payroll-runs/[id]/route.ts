@@ -38,32 +38,31 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     payable_minutes: number;
     clock_in_at: string | null;
     clock_out_at: string | null;
+    late_minutes?: number;
   }[] = [];
 
-  if (runRow.pay_frequency === "weekly") {
-    itemDetails = (await sql`
-      SELECT d.payroll_item_id, d.component_code, d.quantity, d.unit_rate, d.amount
-      FROM payroll_item_details d
-      JOIN payroll_items i ON i.id = d.payroll_item_id
-      WHERE i.payroll_run_id = ${id}::bigint
-    `) as typeof itemDetails;
+  itemDetails = (await sql`
+    SELECT d.payroll_item_id, d.component_code, d.quantity, d.unit_rate, d.amount
+    FROM payroll_item_details d
+    JOIN payroll_items i ON i.id = d.payroll_item_id
+    WHERE i.payroll_run_id = ${id}::bigint
+  `) as typeof itemDetails;
 
-    dailyLogs = (await sql`
-      SELECT to_char(a.attendance_date, 'YYYY-MM-DD') AS attendance_date,
-             a.employee_id, e.full_name, e.daily_rate,
-             to_char(a.clock_in_at AT TIME ZONE 'Asia/Jakarta', 'HH24:MI') AS clock_in_wib,
-             to_char(a.clock_out_at AT TIME ZONE 'Asia/Jakarta', 'HH24:MI') AS clock_out_wib,
-             a.payable_minutes, a.clock_in_at, a.clock_out_at
-      FROM attendances a
-      JOIN employees e ON e.id = a.employee_id
-      WHERE e.pay_group_id = ${runRow.pay_group_id}::bigint
-        AND e.deleted_at IS NULL
-        AND e.in_payroll = TRUE
-        AND a.attendance_date BETWEEN ${runRow.period_start}::date AND ${runRow.period_end}::date
-        AND (${ids}::bigint[] IS NULL OR a.employee_id = ANY(${ids}::bigint[]))
-      ORDER BY e.full_name ASC, a.attendance_date ASC
-    `) as typeof dailyLogs;
-  }
+  dailyLogs = (await sql`
+    SELECT to_char(a.attendance_date, 'YYYY-MM-DD') AS attendance_date,
+           a.employee_id, e.full_name, e.daily_rate,
+           to_char(a.clock_in_at AT TIME ZONE 'Asia/Jakarta', 'HH24:MI') AS clock_in_wib,
+           to_char(a.clock_out_at AT TIME ZONE 'Asia/Jakarta', 'HH24:MI') AS clock_out_wib,
+           a.payable_minutes, a.late_minutes, a.clock_in_at, a.clock_out_at
+    FROM attendances a
+    JOIN employees e ON e.id = a.employee_id
+    WHERE e.pay_group_id = ${runRow.pay_group_id}::bigint
+      AND e.deleted_at IS NULL
+      AND e.in_payroll = TRUE
+      AND a.attendance_date BETWEEN ${runRow.period_start}::date AND ${runRow.period_end}::date
+      AND (${ids}::bigint[] IS NULL OR a.employee_id = ANY(${ids}::bigint[]))
+    ORDER BY e.full_name ASC, a.attendance_date ASC
+  `) as typeof dailyLogs;
 
   return NextResponse.json(jsonSafe({ run: run[0], items, itemDetails, dailyLogs }));
 }
