@@ -303,15 +303,29 @@ export function DataTable<T extends { id?: string | number }>({
                   </div>
                 </div>
                 <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[12px]">
-                  {restCols.map((c) => (
-                    <div key={c.key} className={c.numeric || c.money ? "min-w-0 text-right" : "min-w-0"}>
-                      <dt className="text-[11px] font-medium text-[#8a8a8a]">{c.label}</dt>
-                      <dd className={`mt-0.5 text-[13px] font-normal text-[#5c5c5c] ${c.numeric || c.money ? "whitespace-nowrap tabular-nums" : "truncate"}`}>
-                        {cellText(c, row)}
-                      </dd>
-                    </div>
-                  ))}
+                  {restCols
+                    .filter((c) => c.sticky !== "right" && c.key !== "actions" && c.key !== "impersonate")
+                    .map((c) => (
+                      <div key={c.key} className={c.numeric || c.money ? "min-w-0 text-right" : "min-w-0"}>
+                        <dt className="text-[11px] font-medium text-[#8a8a8a]">{c.label}</dt>
+                        <dd className={`mt-0.5 text-[13px] font-normal text-[#5c5c5c] ${c.numeric || c.money ? "whitespace-nowrap tabular-nums" : "truncate"}`}>
+                          {cellText(c, row)}
+                        </dd>
+                      </div>
+                    ))}
                 </dl>
+                {restCols.some((c) => c.sticky === "right" || c.key === "actions" || c.key === "impersonate") && (
+                  <div
+                    className="mt-2.5 flex flex-wrap items-center justify-end gap-2 border-t border-gray-200/80 pt-2"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {restCols
+                      .filter((c) => c.sticky === "right" || c.key === "actions" || c.key === "impersonate")
+                      .map((c) => (
+                        <div key={c.key}>{cellText(c, row)}</div>
+                      ))}
+                  </div>
+                )}
               </Tag>
             );
           })}
