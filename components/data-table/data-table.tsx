@@ -273,13 +273,13 @@ export function DataTable<T extends { id?: string | number }>({
           )}
           {rows.map((row, i) => {
             const id = String(row.id ?? start + i);
-            const Tag = onRow ? "button" : "div";
             return (
-              <Tag
+              <div
                 key={id}
-                type={onRow ? "button" : undefined}
+                role={onRow ? "button" : undefined}
+                tabIndex={onRow ? 0 : undefined}
                 onClick={() => onRow?.(row)}
-                className={`block w-full rounded-xl p-3 text-left ${rowClassName?.(row) || "bg-[#f8f9fa]"}`}
+                className={`block w-full rounded-xl p-3 text-left ${onRow ? "cursor-pointer" : ""} ${rowClassName?.(row) || "bg-[#f8f9fa]"}`}
               >
                 <div className="flex items-start gap-2">
                   {selectable && (
@@ -326,7 +326,7 @@ export function DataTable<T extends { id?: string | number }>({
                       ))}
                   </div>
                 )}
-              </Tag>
+              </div>
             );
           })}
         </div>
