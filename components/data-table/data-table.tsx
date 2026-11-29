@@ -92,6 +92,7 @@ export function DataTable<T extends { id?: string | number }>({
   selectedIds,
   onSelectionChange,
   exportFilename = "data",
+  onExport,
   rowClassName,
   beforePageChange,
 }: {
@@ -102,6 +103,7 @@ export function DataTable<T extends { id?: string | number }>({
   selectedIds?: string[];
   onSelectionChange?: (ids: string[]) => void;
   exportFilename?: string;
+  onExport?: () => Promise<void> | void;
   rowClassName?: (row: T) => string;
   beforePageChange?: () => boolean;
 }) {
@@ -178,6 +180,10 @@ export function DataTable<T extends { id?: string | number }>({
   }
 
   async function exportExcel() {
+    if (onExport) {
+      await onExport();
+      return;
+    }
     await downloadXlsx({
       filename: exportFilename,
       sheetName: exportFilename,
