@@ -29,6 +29,14 @@ export type ItemDetail = {
   source_ref: string | null;
 };
 
+function fmtMinutes(minutes: number) {
+  const mins = Math.max(0, Math.round(Number(minutes || 0)));
+  if (mins < 60) return `${mins} mnt`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `${mins} mnt (${h} jam ${m} mnt)` : `${mins} mnt (${h} jam)`;
+}
+
 export function RunManager({
   runId,
   status,
@@ -277,7 +285,7 @@ export function RunManager({
       numeric: true,
       render: (item) => (
         <span className="text-gray-600">
-          {item.payable_minutes} mnt ({Math.round(item.payable_minutes / 60)} jam)
+          {fmtMinutes(item.payable_minutes)}
         </span>
       ),
       exportValue: (item) => item.payable_minutes,
@@ -288,7 +296,7 @@ export function RunManager({
       numeric: true,
       render: (item) =>
         item.late_minutes > 0 ? (
-          <span className="font-semibold text-rose-600">{item.late_minutes} mnt</span>
+          <span className="font-semibold text-rose-600">{fmtMinutes(item.late_minutes)}</span>
         ) : (
           <span className="text-gray-400">0 mnt</span>
         ),
@@ -479,7 +487,7 @@ export function RunManager({
       numeric: true,
       render: (item) => (
         <span className="text-gray-600">
-          {item.payable_minutes} mnt ({Math.round(item.payable_minutes / 60)} jam)
+          {fmtMinutes(item.payable_minutes)}
         </span>
       ),
       exportValue: (item) => item.payable_minutes,
@@ -490,7 +498,7 @@ export function RunManager({
       numeric: true,
       render: (item) =>
         item.late_minutes > 0 ? (
-          <span className="font-semibold text-rose-600">{item.late_minutes} mnt</span>
+          <span className="font-semibold text-rose-600">{fmtMinutes(item.late_minutes)}</span>
         ) : (
           <span className="text-gray-400">0 mnt</span>
         ),
@@ -672,7 +680,7 @@ export function RunManager({
       numeric: true,
       render: (item) => (
         <span className="text-gray-600">
-          {item.payable_minutes} mnt ({Math.round(item.payable_minutes / 60)} jam)
+          {fmtMinutes(item.payable_minutes)}
         </span>
       ),
       exportValue: (item) => item.payable_minutes,
@@ -683,7 +691,7 @@ export function RunManager({
       numeric: true,
       render: (item) =>
         item.late_minutes > 0 ? (
-          <span className="font-semibold text-rose-600">{item.late_minutes} mnt</span>
+          <span className="font-semibold text-rose-600">{fmtMinutes(item.late_minutes)}</span>
         ) : (
           <span className="text-gray-400">0 mnt</span>
         ),

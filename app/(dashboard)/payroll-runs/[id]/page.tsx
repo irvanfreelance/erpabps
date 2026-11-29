@@ -59,6 +59,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
       <DapurPayrollViews
         periodStart={data.run.period_start}
         periodEnd={data.run.period_end}
+        payFrequency={data.run.pay_frequency}
         items={data.items}
         itemDetails={data.itemDetails ?? []}
         dailyLogs={data.dailyLogs ?? []}
