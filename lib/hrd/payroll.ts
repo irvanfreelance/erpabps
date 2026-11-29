@@ -272,7 +272,7 @@ export async function calculateRun(sql: SqlClient, runId: string, actorId: strin
         const shortfallTotal = Math.round(dapurShortfallHours * shortfallRate);
         if (shortfallTotal > 0) {
           details.push({
-            code: "POTONGAN_KURANG_JAM",
+            code: "POT_JAM_KURANG",
             amount: -shortfallTotal,
             qty: Number(dapurShortfallHours.toFixed(2)),
             rate: Math.round(shortfallRate),

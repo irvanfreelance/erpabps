@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Calendar, Plus, Wallet, Clock, ArrowRight, Trash2 } from "lucide-react";
+import { Calendar, Plus, Wallet, Clock, ArrowRight, Trash2, Loader2 } from "lucide-react";
 import { DataTable, type Column } from "@/components/data-table/data-table";
 import { Modal } from "@/components/hrd/modal";
 import { btnPrimary, btnSecondary } from "@/components/ui/button";
@@ -475,7 +475,8 @@ export function PayrollRunsWorkspace({
                 disabled={loading}
                 className={btnPrimary}
               >
-                Generate & Kalkulasi
+                {loading && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+                {loading ? "Memproses..." : "Generate & Kalkulasi"}
               </button>
             </div>
           </form>
