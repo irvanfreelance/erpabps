@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Edit2, Eye, Plus, Trash2, CheckCircle, Calculator, Pencil, Check, X } from "lucide-react";
+import { Edit2, Eye, Plus, Trash2, CheckCircle, Calculator, Pencil, Check, X, Loader2 } from "lucide-react";
 import { DataTable, type Column } from "@/components/data-table/data-table";
 import { componentQtyLabel } from "@/lib/hrd/component-qty";
 import { Modal } from "@/components/hrd/modal";
@@ -43,6 +43,7 @@ export function RunManager({
   const router = useRouter();
   const frozen = status === "approved" || status === "paid";
   const [loading, setLoading] = useState(false);
+  const [activeAction, setActiveAction] = useState<string | null>(null);
 
   // State untuk modal edit item / override
   const [selectedItem, setSelectedItem] = useState<RunItem | null>(null);
@@ -134,6 +135,7 @@ export function RunManager({
   async function act(action: string) {
     try {
       setLoading(true);
+      setActiveAction(action);
       const res = await fetch(`/api/payroll-runs/${runId}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -149,6 +151,7 @@ export function RunManager({
       toast.error(e instanceof Error ? e.message : "Terjadi kesalahan");
     } finally {
       setLoading(false);
+      setActiveAction(null);
     }
   }
 
@@ -365,8 +368,12 @@ export function RunManager({
               disabled={frozen || loading}
               onClick={() => act("calculate")}
             >
-              <Calculator className="mr-1.5 h-4 w-4" />
-              Hitung Ulang
+              {activeAction === "calculate" ? (
+                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+              ) : (
+                <Calculator className="mr-1.5 h-4 w-4" />
+              )}
+              {activeAction === "calculate" ? "Menghitung..." : "Hitung Ulang"}
             </button>
             <button
               type="button"
@@ -378,10 +385,25 @@ export function RunManager({
                 }
               }}
             >
-              <CheckCircle className="mr-1.5 h-4 w-4" />
-              Setujui & Finalisasi
+              {activeAction === "approve" ? (
+                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+              ) : (
+                <CheckCircle className="mr-1.5 h-4 w-4" />
+              )}
+              {activeAction === "approve" ? "Memproses..." : "Setujui & Finalisasi"}
             </button>
           </div>
+          {activeAction === "calculate" && (
+            <div className="w-full space-y-1 pt-1">
+              <div className="flex items-center justify-between text-[12px] text-gray-600">
+                <span>Sedang menghitung ulang payroll...</span>
+                <span className="text-[11px] text-gray-400">Mohon tunggu</span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+                <div className="h-full w-1/2 animate-pulse rounded-full bg-[var(--primary)]" />
+              </div>
+            </div>
+          )}
         </div>
       )}
 
