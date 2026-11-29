@@ -266,6 +266,20 @@ export async function calculateRun(sql: SqlClient, runId: string, actorId: strin
         });
         earnings += dapurOtTotal;
       }
+
+      if (dapurShortfallHours > 0) {
+        const shortfallRate = dailyRate / 8;
+        const shortfallTotal = Math.round(dapurShortfallHours * shortfallRate);
+        if (shortfallTotal > 0) {
+          details.push({
+            code: "POTONGAN_KURANG_JAM",
+            amount: -shortfallTotal,
+            qty: Number(dapurShortfallHours.toFixed(2)),
+            rate: Math.round(shortfallRate),
+          });
+          deductions += shortfallTotal;
+        }
+      }
     }
 
     // Tambahan uang masuk di tanggal merah selain hari Minggu untuk karyawan bulanan (Dinamis dari master settings)
