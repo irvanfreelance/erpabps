@@ -56,15 +56,13 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
         isSuperadmin={isSuperadmin}
       />
 
-      {data.run.pay_frequency === "weekly" && (
-        <DapurPayrollViews
-          periodStart={data.run.period_start}
-          periodEnd={data.run.period_end}
-          items={data.items}
-          itemDetails={data.itemDetails ?? []}
-          dailyLogs={data.dailyLogs ?? []}
-        />
-      )}
+      <DapurPayrollViews
+        periodStart={data.run.period_start}
+        periodEnd={data.run.period_end}
+        items={data.items}
+        itemDetails={data.itemDetails ?? []}
+        dailyLogs={data.dailyLogs ?? []}
+      />
     </div>
   );
 }

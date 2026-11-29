@@ -318,6 +318,9 @@ export function ClockActions() {
 
   async function handlePunch(kind: "in" | "out", note?: string, lateRsn?: string) {
     if (submitting) return;
+    if (kind === "out" && !confirm("Apakah Anda akan clock out (pulang) sekarang?")) {
+      return;
+    }
     if (kind === "in" && isOverTolerance) {
       toast.error(`Jarak Anda (${distance}m) melebihi batas toleransi 10 km.`);
       return;
