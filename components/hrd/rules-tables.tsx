@@ -56,6 +56,8 @@ export function RulesTables({
           key: editing.key,
           scopeType: editing.scopeType,
           value: { v: parsedVal },
+          effectiveFrom: new Date().toISOString().slice(0, 10),
+          sourceRef: "settings_ui",
           reason: editing.reason.trim() || "diubah melalui registry aturan",
         }),
       });

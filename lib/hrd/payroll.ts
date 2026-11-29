@@ -255,7 +255,7 @@ export async function calculateRun(sql: SqlClient, runId: string, actorId: strin
       details.push({ code: "UPAH_HARIAN", amount: baseDaily, qty: attendedDays, rate: dailyRate });
       earnings += baseDaily;
 
-      const dapurOtRate = Number(settings["overtime.hourly_rate"] ?? 10000);
+      const dapurOtRate = Number(settings["dapur.overtime_hourly_rate"] ?? 10000);
       const dapurOtTotal = Math.round(dapurOvertimeHours * dapurOtRate);
       if (dapurOtTotal > 0) {
         details.push({

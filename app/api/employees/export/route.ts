@@ -36,7 +36,6 @@ export async function GET() {
     sql`
       SELECT id::text, code, name, component_type
       FROM salary_components
-      WHERE deleted_at IS NULL
       ORDER BY id
     `,
     sql`
