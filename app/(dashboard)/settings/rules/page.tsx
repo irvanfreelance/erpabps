@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 import { getServerSession } from "@/lib/auth/session";
 import { GET as list } from "@/app/api/settings/route";
 import { RuleForm } from "@/components/hrd/rule-form";
-import { DataTable } from "@/components/data-table/data-table";
+import { RulesTables } from "@/components/hrd/rules-tables";
 import { fromRoute } from "@/lib/api/from-route";
 
 export const metadata = { title: "Aturan" };
@@ -27,27 +27,7 @@ export default async function Page() {
     <div>
       <h1 className="mb-3 mt-0 text-[20px] font-bold text-[var(--primary)]">Registry aturan</h1>
       <RuleForm keys={definitions.map((d) => d.key)} />
-      <h2 className="mt-6 text-[16px] font-bold">Definisi</h2>
-      <DataTable
-        data={defRows}
-        columns={[
-          { key: "key", label: "Kunci" },
-          { key: "label", label: "Label" },
-          { key: "default_display", label: "Nilai Default" },
-          { key: "is_locked", label: "Terkunci" },
-        ]}
-      />
-      <h2 className="mt-6 text-[16px] font-bold">Nilai aktif</h2>
-      <DataTable
-        data={valRows}
-        columns={[
-          { key: "key", label: "Kunci" },
-          { key: "value_display", label: "Nilai" },
-          { key: "scope_type", label: "Scope" },
-          { key: "source_ref", label: "Sumber" },
-          { key: "reason", label: "Alasan" },
-        ]}
-      />
+      <RulesTables definitions={defRows} values={valRows} />
     </div>
   );
 }

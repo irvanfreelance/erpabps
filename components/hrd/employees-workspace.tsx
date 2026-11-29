@@ -8,6 +8,7 @@ import { parseAsBoolean, parseAsString, useQueryStates } from "nuqs";
 import { toast } from "sonner";
 import { confirmAction } from "@/components/ui/confirm-toast";
 import { DataTable } from "@/components/data-table/data-table";
+import { downloadXlsx } from "@/lib/utils/export-xlsx";
 import { Field, formCard } from "@/components/hrd/field";
 import { SearchSelect } from "@/components/shared/search-select";
 import { btnDangerSm, btnPrimary, btnSecondary } from "@/components/ui/button";
@@ -345,6 +346,23 @@ export function EmployeesWorkspace({
         <DataTable
           data={filtered}
           exportFilename="karyawan"
+          onExport={async () => {
+            const res = await fetch("/api/employees/export");
+            if (!res.ok) {
+              toast.error("Gagal mengekspor data karyawan");
+              return;
+            }
+            const data = (await res.json()) as {
+              columns: { key: string; label: string }[];
+              rows: Record<string, unknown>[];
+            };
+            await downloadXlsx({
+              filename: `karyawan_${new Date().toISOString().slice(0, 10)}`,
+              sheetName: "Karyawan",
+              columns: data.columns,
+              rows: data.rows,
+            });
+          }}
           onRow={(r) => router.push(`/employees/${r.id}`)}
           columns={[
             { key: "full_name", label: "Nama", sticky: "left", width: "14rem", hideable: false },
