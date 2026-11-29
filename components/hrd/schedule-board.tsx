@@ -196,8 +196,12 @@ function SortableEmployeeRow({
     opacity: isDragging ? 0.6 : 1,
   };
   return (
-    <tr ref={setNodeRef} style={style}>
-      <th className="sticky left-0 z-10 whitespace-nowrap border border-[#eee] bg-white px-2 text-left text-[13px] font-semibold">
+    <tr>
+      <th
+        ref={setNodeRef}
+        style={style}
+        className="sticky left-0 z-10 whitespace-nowrap border border-[#eee] bg-white px-2 text-left text-[13px] font-semibold"
+      >
         <div className="flex items-center gap-1.5">
           <button
             type="button"
