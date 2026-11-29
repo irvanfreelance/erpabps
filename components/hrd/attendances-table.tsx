@@ -399,7 +399,9 @@ export function AttendancesTable({
       numeric: true,
       render: (r) => (
         <div>
-          {r.late_minutes > 0 ? (
+          {r.clock_in_status === "absent" ? (
+            <span className="text-[12px] text-gray-400">-</span>
+          ) : r.late_minutes > 0 ? (
             <span className="inline-flex items-center rounded-md bg-red-50 px-2 py-0.5 text-[12px] font-bold text-red-700">
               {r.late_minutes} mnt
             </span>
@@ -426,21 +428,25 @@ export function AttendancesTable({
                 ? "bg-emerald-100 text-emerald-800"
                 : r.clock_in_status === "outside_radius"
                   ? "bg-amber-100 text-amber-800"
-                  : "bg-blue-100 text-blue-800"
+                  : r.clock_in_status === "absent"
+                    ? "bg-red-100 text-red-800"
+                    : "bg-blue-100 text-blue-800"
             }`}
           >
             {r.clock_in_status === "valid"
               ? "Dalam Radius"
               : r.clock_in_status === "outside_radius"
                 ? "Luar Radius"
-                : r.clock_in_status}
+                : r.clock_in_status === "absent"
+                  ? "Tidak Hadir"
+                  : r.clock_in_status}
           </span>
           {r.outside_radius_note && (
             <div className="text-[11px] text-gray-500 italic max-w-xs truncate" title={r.outside_radius_note}>
               Ket: {r.outside_radius_note}
             </div>
           )}
-          {editMode && (
+          {editMode && !String(r.id).startsWith("absent-") && (
             <button
               type="button"
               onClick={() => toggleDelete(String(r.id))}
@@ -458,7 +464,9 @@ export function AttendancesTable({
       exportValue: (r) =>
         r.clock_in_status === "valid"
           ? "Dalam Radius"
-          : `${r.clock_in_status}${r.outside_radius_note ? ` (${r.outside_radius_note})` : ""}`,
+          : r.clock_in_status === "absent"
+            ? "Tidak Hadir"
+            : `${r.clock_in_status}${r.outside_radius_note ? ` (${r.outside_radius_note})` : ""}`,
     },
   ];
 
