@@ -169,7 +169,8 @@ export function DataTable<T extends { id?: string | number }>({
   const to = start + rows.length;
 
   const titleCol = visibleColumns[0];
-  const restCols = visibleColumns.slice(1, 5);
+  const actionCols = visibleColumns.slice(1).filter((c) => c.sticky === "right" || c.key === "actions" || c.key === "impersonate");
+  const restCols = visibleColumns.slice(1).filter((c) => !actionCols.includes(c)).slice(0, 4);
   const colSpan = visibleColumns.length + 1 + (selectable ? 1 : 0);
 
   function goto(p: number) {
@@ -320,16 +321,14 @@ export function DataTable<T extends { id?: string | number }>({
                       </div>
                     ))}
                 </dl>
-                {restCols.some((c) => c.sticky === "right" || c.key === "actions" || c.key === "impersonate") && (
+                {actionCols.length > 0 && (
                   <div
                     className="mt-2.5 flex flex-wrap items-center justify-end gap-2 border-t border-gray-200/80 pt-2"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    {restCols
-                      .filter((c) => c.sticky === "right" || c.key === "actions" || c.key === "impersonate")
-                      .map((c) => (
-                        <div key={c.key}>{cellText(c, row)}</div>
-                      ))}
+                    {actionCols.map((c) => (
+                      <div key={c.key}>{cellText(c, row)}</div>
+                    ))}
                   </div>
                 )}
               </div>
