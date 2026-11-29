@@ -113,7 +113,14 @@ export async function GET(req: Request) {
       AND NOT EXISTS (
         SELECT 1 FROM attendances a2
         WHERE a2.employee_id = sa.employee_id
-          AND a2.attendance_date = sa.work_date
+          AND (
+            a2.attendance_date = sa.work_date
+            OR (
+              a2.attendance_date = (sa.work_date - INTERVAL '1 day')::date
+              AND a2.clock_out_at IS NOT NULL
+              AND (a2.clock_out_at AT TIME ZONE 'Asia/Jakarta')::date >= sa.work_date
+            )
+          )
       )
       AND (${ids}::bigint[] IS NULL OR sa.employee_id = ANY(${ids}::bigint[]))
       AND (${employeeId}::bigint IS NULL OR sa.employee_id = ${employeeId}::bigint)
@@ -252,83 +259,6 @@ export async function POST(req: Request) {
         { error: `Tidak ada sesi masuk terbuka dalam ${hours} jam terakhir.` },
         { status: 400 },
       );
-    }
-
-    if (open.attendance_date < today) {
-      const endOfOpenDay = `${open.attendance_date}T23:59:59+07:00`;
-      const startOfToday = `${today}T00:00:00+07:00`;
-      const schema = await sessionSchema(sql);
-
-      const closedRows = await sql`
-        UPDATE attendances SET
-          clock_out_at = ${endOfOpenDay}::timestamptz,
-          clock_out_lat = ${parsed.data.lat ?? null},
-          clock_out_lng = ${parsed.data.lng ?? null},
-          payable_minutes = GREATEST(0, ROUND(EXTRACT(EPOCH FROM (${endOfOpenDay}::timestamptz - clock_in_at)) / 60))::int,
-          updated_at = now()
-        WHERE id = ${open.id}::bigint
-        RETURNING *
-      `;
-      const closed = closedRows[0] as {
-        id: string;
-        location_id: string | null;
-        clock_in_status: string;
-        outside_radius_note: string | null;
-      } | undefined;
-      if (!closed) return NextResponse.json({ error: "Sesi terbuka tidak ditemukan" }, { status: 400 });
-
-      const nextAsgRows = await sql`
-        SELECT id FROM shift_assignments
-        WHERE employee_id = ${empId}::bigint AND work_date = ${today}::date
-        LIMIT 1
-      `;
-      const nextAsgId = (nextAsgRows[0] as { id: string } | undefined)?.id ?? null;
-
-      let nextSessionNo = 1;
-      if (schema === "multi") {
-        const maxRows = await sql`
-          SELECT COALESCE(MAX(session_no), 0)::int AS n
-          FROM attendances
-          WHERE employee_id = ${empId}::bigint AND attendance_date = ${today}::date
-        `;
-        nextSessionNo = Number((maxRows[0] as { n: number }).n) + 1;
-      }
-
-      const contRows =
-        schema === "legacy"
-          ? await sql`
-              INSERT INTO attendances (
-                employee_id, attendance_date, location_id, shift_assignment_id,
-                clock_in_at, clock_out_at, clock_in_lat, clock_in_lng, clock_out_lat, clock_out_lng,
-                status, late_minutes, payable_minutes, clock_in_status, outside_radius_note
-              ) VALUES (
-                ${empId}::bigint, ${today}::date, ${closed.location_id ?? emp.location_id}, ${nextAsgId},
-                ${startOfToday}::timestamptz, ${nowIso}::timestamptz,
-                ${parsed.data.lat ?? null}, ${parsed.data.lng ?? null}, ${parsed.data.lat ?? null}, ${parsed.data.lng ?? null},
-                'present', 0,
-                GREATEST(0, ROUND(EXTRACT(EPOCH FROM (${nowIso}::timestamptz - ${startOfToday}::timestamptz)) / 60))::int,
-                ${closed.clock_in_status}, ${closed.outside_radius_note}
-              )
-              RETURNING *
-            `
-          : await sql`
-              INSERT INTO attendances (
-                employee_id, attendance_date, session_no, location_id, shift_assignment_id,
-                clock_in_at, clock_out_at, clock_in_lat, clock_in_lng, clock_out_lat, clock_out_lng,
-                status, late_minutes, payable_minutes, clock_in_status, outside_radius_note
-              ) VALUES (
-                ${empId}::bigint, ${today}::date, ${nextSessionNo}, ${closed.location_id ?? emp.location_id}, ${nextAsgId},
-                ${startOfToday}::timestamptz, ${nowIso}::timestamptz,
-                ${parsed.data.lat ?? null}, ${parsed.data.lng ?? null}, ${parsed.data.lat ?? null}, ${parsed.data.lng ?? null},
-                'present', 0,
-                GREATEST(0, ROUND(EXTRACT(EPOCH FROM (${nowIso}::timestamptz - ${startOfToday}::timestamptz)) / 60))::int,
-                ${closed.clock_in_status}, ${closed.outside_radius_note}
-              )
-              RETURNING *
-            `;
-
-      await logAudit({ userId: g.session!.user.id, action: "clock_out", entityType: "attendance", entityId: String(closed.id) });
-      return NextResponse.json(jsonSafe(contRows[0] ?? closed));
     }
 
     const rows = await sql`
