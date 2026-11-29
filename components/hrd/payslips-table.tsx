@@ -1,7 +1,8 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Download, Filter, Loader2, Eye, RotateCcw } from "lucide-react";
+import Link from "next/link";
+import { Calendar, Download, Filter, Loader2, Eye, RotateCcw } from "lucide-react";
 import { exportPayslipPdf, PayslipItem, PayslipDetail } from "@/lib/utils/export-payslip-pdf";
 import { toast } from "sonner";
 import { DataTable, type Column } from "@/components/data-table/data-table";
@@ -173,6 +174,14 @@ export function PayslipsTable({ rows }: { rows: PayslipItem[] }) {
             <Eye className="h-3.5 w-3.5" />
             Detail
           </button>
+          <Link
+            href={`/payslips/${row.id}/attendance`}
+            className="inline-flex items-center gap-1 rounded border border-gray-200 bg-white px-2 py-1 text-[11px] font-medium text-gray-700 hover:bg-gray-50"
+            title="Lihat Detail Kehadiran Harian"
+          >
+            <Calendar className="h-3.5 w-3.5" />
+            Kehadiran
+          </Link>
           <button
             type="button"
             disabled={loadingId === row.id}

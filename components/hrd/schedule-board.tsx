@@ -11,6 +11,8 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
+import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { GripVertical } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -178,6 +180,42 @@ function Cell({
   );
 }
 
+function SortableEmployeeRow({
+  emp,
+  children,
+}: {
+  emp: ScheduleEmployee;
+  children: React.ReactNode;
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: `emp:${emp.id}`,
+  });
+  const style: React.CSSProperties = {
+    transform: transform ? `translate3d(${transform.x}px, ${transform.y}px, 0)` : undefined,
+    transition,
+    opacity: isDragging ? 0.6 : 1,
+  };
+  return (
+    <tr ref={setNodeRef} style={style}>
+      <th className="sticky left-0 z-10 whitespace-nowrap border border-[#eee] bg-white px-2 text-left text-[13px] font-semibold">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            {...attributes}
+            {...listeners}
+            className="cursor-grab text-gray-400 hover:text-gray-600 active:cursor-grabbing"
+            title="Geser urutan karyawan"
+          >
+            <GripVertical className="h-3.5 w-3.5" />
+          </button>
+          <span>{emp.full_name}</span>
+        </div>
+      </th>
+      {children}
+    </tr>
+  );
+}
+
 export function ScheduleBoard({
   month,
   locationId,
@@ -202,6 +240,15 @@ export function ScheduleBoard({
   const [editor, setEditor] = useState<{ employeeId: string; date: string } | null>(null);
   const [customStart, setCustomStart] = useState("08:00");
   const [customEnd, setCustomEnd] = useState("18:00");
+  const [empOrder, setEmpOrder] = useState<string[]>(() => employees.map((e) => e.id));
+  const orderedEmployees = useMemo(() => {
+    const byId = new Map(employees.map((e) => [e.id, e]));
+    const list = empOrder.map((id) => byId.get(id)).filter((e): e is ScheduleEmployee => Boolean(e));
+    for (const e of employees) {
+      if (!empOrder.includes(e.id)) list.push(e);
+    }
+    return list;
+  }, [employees, empOrder]);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }));
   const days = useMemo(() => monthDays(month), [month]);
   const weeks = useMemo(() => weekGroups(days), [days]);
@@ -232,6 +279,7 @@ export function ScheduleBoard({
   }
 
   async function assign(employeeId: string, workDate: string, code: PaletteCode, times?: { start: string; end: string }) {
+    if (!confirm("Simpan perubahan jadwal ini?")) return;
     const dayStatus = code === "OFF" ? "off" : code === "OFF_IZIN" ? "off_izin" : code === "OFF_SAKIT" ? "off_sakit" : "work";
     const shiftCode = code === "OFF_IZIN" || code === "OFF_SAKIT" ? "OFF" : code;
     const body: Record<string, unknown> = { employeeId, workDate, shiftCode, dayStatus };
@@ -261,6 +309,11 @@ export function ScheduleBoard({
 
   async function onDragStart(e: DragStartEvent) {
     const id = String(e.active.id);
+    if (id.startsWith("emp:")) {
+      const emp = employees.find((x) => x.id === id.slice(4));
+      setActiveLabel(emp?.full_name ?? "Karyawan");
+      return;
+    }
     if (id.startsWith("palette:")) {
       setActiveLabel(PALETTE.find((p) => p.code === id.slice(8))?.label ?? id.slice(8));
       return;
@@ -271,11 +324,26 @@ export function ScheduleBoard({
 
   async function onDragEnd(e: DragEndEvent) {
     setActiveLabel(null);
-    if (!canWrite || !e.over) return;
+    if (!e.over) return;
+    const active = String(e.active.id);
     const over = String(e.over.id);
+    if (active.startsWith("emp:") && over.startsWith("emp:")) {
+      const fromId = active.slice(4);
+      const toId = over.slice(4);
+      if (fromId !== toId) {
+        setEmpOrder((prev) => {
+          const base = prev.length ? prev : employees.map((x) => x.id);
+          const oldIdx = base.indexOf(fromId);
+          const newIdx = base.indexOf(toId);
+          if (oldIdx === -1 || newIdx === -1) return base;
+          return arrayMove(base, oldIdx, newIdx);
+        });
+      }
+      return;
+    }
+    if (!canWrite) return;
     if (!over.startsWith("cell:")) return;
     const [, toEmp, toDate] = over.split(":");
-    const active = String(e.active.id);
     if (active.startsWith("palette:")) {
       await assign(toEmp, toDate, active.slice(8) as PaletteCode);
       return;
@@ -283,6 +351,7 @@ export function ScheduleBoard({
     if (!active.startsWith("assign:")) return;
     const [, fromEmp, fromDate] = active.split(":");
     if (fromEmp === toEmp && fromDate === toDate) return;
+    if (!confirm("Simpan pemindahan/penukaran jadwal ini?")) return;
     const res = await fetch("/api/shift-assignments", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -417,29 +486,27 @@ export function ScheduleBoard({
                 ))}
               </tr>
             </thead>
-            <tbody>
-              {employees.map((emp) => (
-                <tr key={emp.id}>
-                  <th className="sticky left-0 z-10 whitespace-nowrap border border-[#eee] bg-white px-3 text-left text-[13px] font-semibold">
-                    {emp.full_name}
-                  </th>
-                  {days.map((d) => (
-                    <Cell
-                      key={d.date}
-                      employeeId={emp.id}
-                      date={d.date}
-                      row={byKey.get(`${emp.id}:${d.date}`) ?? null}
-                      canWrite={canWrite}
-                      onOpen={() => {
-                        setEditor({ employeeId: emp.id, date: d.date });
-                        const cur = byKey.get(`${emp.id}:${d.date}`);
-                        setCustomStart(cur?.start_time ?? "08:00");
-                        setCustomEnd(cur?.end_time ?? "18:00");
-                      }}
-                    />
-                  ))}
-                </tr>
-              ))}
+            <SortableContext items={orderedEmployees.map((e) => `emp:${e.id}`)} strategy={verticalListSortingStrategy}>
+              <tbody>
+                {orderedEmployees.map((emp) => (
+                  <SortableEmployeeRow key={emp.id} emp={emp}>
+                    {days.map((d) => (
+                      <Cell
+                        key={d.date}
+                        employeeId={emp.id}
+                        date={d.date}
+                        row={byKey.get(`${emp.id}:${d.date}`) ?? null}
+                        canWrite={canWrite}
+                        onOpen={() => {
+                          setEditor({ employeeId: emp.id, date: d.date });
+                          const cur = byKey.get(`${emp.id}:${d.date}`);
+                          setCustomStart(cur?.start_time ?? "08:00");
+                          setCustomEnd(cur?.end_time ?? "18:00");
+                        }}
+                      />
+                    ))}
+                  </SortableEmployeeRow>
+                ))}
               {!employees.length ? (
                 <tr>
                   <td className="px-3 py-6 text-[13px] text-[#888]" colSpan={days.length + 1}>
@@ -447,7 +514,8 @@ export function ScheduleBoard({
                   </td>
                 </tr>
               ) : null}
-            </tbody>
+              </tbody>
+            </SortableContext>
           </table>
         </div>
         <DragOverlay>
