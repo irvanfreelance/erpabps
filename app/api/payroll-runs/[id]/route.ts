@@ -13,7 +13,11 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
   const sql = getDb();
   const ids = await visibleEmployeeIds(sql, g.session!.user);
   const run = await sql`
-    SELECT r.*, g.name AS pay_group_name FROM payroll_runs r
+    SELECT r.*,
+           to_char(r.period_start, 'YYYY-MM-DD') AS period_start,
+           to_char(r.period_end, 'YYYY-MM-DD') AS period_end,
+           g.name AS pay_group_name
+    FROM payroll_runs r
     JOIN pay_groups g ON g.id = r.pay_group_id WHERE r.id = ${id}::bigint
   `;
   if (!run[0]) return NextResponse.json({ error: "Tidak ditemukan" }, { status: 404 });
