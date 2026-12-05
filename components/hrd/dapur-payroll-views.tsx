@@ -73,8 +73,11 @@ export function DapurPayrollViews({
   const selectedItem = items.find((i) => String(i.employee_id) === String(selectedEmpId)) ?? items[0];
 
   const groupedDaily = useMemo(() => {
+    const startStr = String(periodStart).slice(0, 10);
+    const endStr = String(periodEnd).slice(0, 10);
     const grouped = new Map<string, DapurDailyLog & { id: string; minutes: number; late: number; sessions: number }>();
     for (const log of dailyLogs) {
+      if (log.attendance_date < startStr || log.attendance_date > endStr) continue;
       let mins = Number(log.payable_minutes ?? 0);
       if (mins <= 0 && log.clock_in_at && log.clock_out_at) {
         mins = Math.max(0, Math.round((new Date(log.clock_out_at).getTime() - new Date(log.clock_in_at).getTime()) / 60000));
@@ -91,7 +94,7 @@ export function DapurPayrollViews({
       }
     }
     return [...grouped.values()];
-  }, [dailyLogs]);
+  }, [dailyLogs, periodStart, periodEnd]);
 
   return (
     <div className="space-y-4 rounded-2xl border border-gray-200 bg-white p-4">
