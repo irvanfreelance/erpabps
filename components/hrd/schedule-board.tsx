@@ -414,7 +414,49 @@ export function ScheduleBoard({
         <a className={`${btnSecondary} w-full md:w-auto`} href={hrefFor(shiftMonth(-1))}>
           Bulan sebelumnya
         </a>
-        <span className="text-[14px] font-semibold">{month}</span>
+        <div className="flex items-center gap-2">
+          <select
+            aria-label="Pilih bulan"
+            className="min-h-10 rounded-xl border border-[#e8e8e8] px-3 text-[13px] font-semibold"
+            value={month.slice(5, 7)}
+            onChange={(e) => {
+              window.location.href = hrefFor(`${month.slice(0, 4)}-${e.target.value}`);
+            }}
+          >
+            {[
+              ["01", "Januari"],
+              ["02", "Februari"],
+              ["03", "Maret"],
+              ["04", "April"],
+              ["05", "Mei"],
+              ["06", "Juni"],
+              ["07", "Juli"],
+              ["08", "Agustus"],
+              ["09", "September"],
+              ["10", "Oktober"],
+              ["11", "November"],
+              ["12", "Desember"],
+            ].map(([val, label]) => (
+              <option key={val} value={val}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Pilih tahun"
+            className="min-h-10 rounded-xl border border-[#e8e8e8] px-3 text-[13px] font-semibold"
+            value={month.slice(0, 4)}
+            onChange={(e) => {
+              window.location.href = hrefFor(`${e.target.value}-${month.slice(5, 7)}`);
+            }}
+          >
+            {Array.from({ length: 5 }, (_, i) => Number(month.slice(0, 4)) - 2 + i).map((yr) => (
+              <option key={yr} value={String(yr)}>
+                {yr}
+              </option>
+            ))}
+          </select>
+        </div>
         <a className={`${btnSecondary} w-full md:w-auto`} href={hrefFor(shiftMonth(1))}>
           Bulan berikutnya
         </a>

@@ -11,7 +11,14 @@ export default async function Page({
   searchParams: Promise<{ month?: string; locationId?: string }>;
 }) {
   const sp = await searchParams;
-  const month = /^\d{4}-\d{2}$/.test(sp.month ?? "") ? sp.month! : "2026-11";
+  const currentMonth = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+  })
+    .format(new Date())
+    .slice(0, 7);
+  const month = /^\d{4}-\d{2}$/.test(sp.month ?? "") ? sp.month! : currentMonth;
   const locationId = sp.locationId ?? "";
   const q = new URLSearchParams({ month });
   if (locationId) q.set("locationId", locationId);
