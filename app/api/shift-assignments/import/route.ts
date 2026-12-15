@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { guard } from "@/lib/api/guard";
 import { getDb } from "@/lib/db";
 import { logAudit } from "@/lib/db/audit";
+import { recalcLateMinutes } from "@/lib/hrd/late-minutes";
 import { actorUserId } from "@/lib/hrd/actor";
 import { OUTLET_PAY_GROUP, parseScheduleToken } from "@/lib/hrd/schedule";
 import { visibleEmployeeIds } from "@/lib/hrd/scope";
@@ -79,6 +80,7 @@ export async function POST(req: Request) {
 
   const errors: { row: number; message: string }[] = [];
   let saved = 0;
+  const touched: { employeeId: string; date: string }[] = [];
 
   for (let r = 2; r <= sheet.rowCount; r += 1) {
     const name = cellStr(sheet.getRow(r).getCell(1).value);
@@ -121,6 +123,7 @@ export async function POST(req: Request) {
           updated_at = now()
       `;
       saved += 1;
+      touched.push({ employeeId: String(emp.id), date: d.date });
     }
   }
   await logAudit({
@@ -129,5 +132,6 @@ export async function POST(req: Request) {
     entityType: "shift_assignment_import",
     valueAfter: { saved, rejected: errors.length },
   });
+  await recalcLateMinutes(sql, touched, { userId: g.session!.user.id });
   return NextResponse.json({ saved, errors });
 }

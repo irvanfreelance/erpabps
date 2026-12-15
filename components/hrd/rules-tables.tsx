@@ -21,6 +21,7 @@ export type RuleValRow = {
   key: string;
   value_display: string;
   scope_type: string;
+  scope_id?: string | null;
   source_ref: string;
   reason: string;
 };
@@ -37,6 +38,7 @@ export function RulesTables({
     key: string;
     label?: string;
     scopeType: string;
+    scopeId?: string | null;
     value: string;
     reason: string;
   } | null>(null);
@@ -55,7 +57,9 @@ export function RulesTables({
         body: JSON.stringify({
           key: editing.key,
           scopeType: editing.scopeType,
-          value: { v: parsedVal },
+          scopeId: editing.scopeType === "org" ? null : editing.scopeId ?? null,
+          // API membungkus nilai menjadi {"v": ...}; jangan dibungkus dua kali di sini.
+          value: parsedVal,
           effectiveFrom: new Date().toISOString().slice(0, 10),
           sourceRef: "settings_ui",
           reason: editing.reason.trim() || "diubah melalui registry aturan",
@@ -121,6 +125,7 @@ export function RulesTables({
             setEditing({
               key: r.key,
               scopeType: r.scope_type || "org",
+              scopeId: r.scope_id ?? null,
               value: r.value_display === "null" ? "" : r.value_display,
               reason: r.reason || "",
             })

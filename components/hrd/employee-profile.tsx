@@ -854,6 +854,21 @@ function ContractTable({
           { key: "start_date", label: "Awal" },
           { key: "end_date", label: "Akhir" },
           { key: "status", label: "Status", render: (r) => (r.status === "active" ? "aktif" : r.status) },
+          {
+            key: "print",
+            label: "Surat",
+            includeInExport: false,
+            render: (r) => (
+              <a
+                href={`/print/contracts/${r.id}`}
+                target="_blank"
+                rel="noreferrer"
+                className={btnSecondary}
+              >
+                Cetak
+              </a>
+            ),
+          },
           ...(readOnly
             ? []
             : [
