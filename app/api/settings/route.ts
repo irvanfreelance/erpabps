@@ -46,23 +46,44 @@ export async function POST(req: Request) {
   }
   const payload = JSON.stringify({ v: parsed.data.value });
   const scopeIdVal = parsed.data.scopeId ? parsed.data.scopeId : null;
-  let rows;
+  const definitionId = (def[0] as { id: string }).id;
+  // Aturan baru menggantikan aturan aktif di scope yang sama mulai tanggal efektifnya:
+  // baris lama ditutup (effective_to), tidak dihapus, supaya riwayat tetap ada
+  // dan constraint ex_no_overlap tidak menolak penyimpanan.
+  let closed: Record<string, unknown>[] = [];
+  let rows: Record<string, unknown>[];
   try {
-    rows = await sql`
-      INSERT INTO setting_values (
-        definition_id, scope_type, scope_id, value, effective_from, status, source_ref, reason, created_by
-      ) VALUES (
-        ${(def[0] as { id: string }).id}::bigint, ${parsed.data.scopeType}, ${scopeIdVal}::bigint,
-        ${payload}::jsonb, ${parsed.data.effectiveFrom}::date, 'active', ${parsed.data.sourceRef}, ${parsed.data.reason},
-        ${actor}::bigint
-      )
-      RETURNING id
-    `;
+    // Satu transaksi: kalau insert gagal, penutupan baris lama ikut batal.
+    const [closedRows, inserted] = await sql.transaction([
+      sql`
+        UPDATE setting_values
+        SET effective_to = ${parsed.data.effectiveFrom}::date
+        WHERE definition_id = ${definitionId}::bigint
+          AND scope_type = ${parsed.data.scopeType}
+          AND COALESCE(scope_id, 0) = COALESCE(${scopeIdVal}::bigint, 0)
+          AND status = 'active'
+          AND effective_from < ${parsed.data.effectiveFrom}::date
+          AND (effective_to IS NULL OR effective_to > ${parsed.data.effectiveFrom}::date)
+        RETURNING id, effective_from, effective_to
+      `,
+      sql`
+        INSERT INTO setting_values (
+          definition_id, scope_type, scope_id, value, effective_from, status, source_ref, reason, created_by
+        ) VALUES (
+          ${definitionId}::bigint, ${parsed.data.scopeType}, ${scopeIdVal}::bigint,
+          ${payload}::jsonb, ${parsed.data.effectiveFrom}::date, 'active', ${parsed.data.sourceRef}, ${parsed.data.reason},
+          ${actor}::bigint
+        )
+        RETURNING id
+      `,
+    ]);
+    closed = closedRows as Record<string, unknown>[];
+    rows = inserted as Record<string, unknown>[];
   } catch (err: unknown) {
     const pgErr = err as { code?: string; message?: string };
-    if (pgErr?.code === "23505") {
+    if (pgErr?.code === "23505" || pgErr?.code === "23P01") {
       return NextResponse.json(
-        { error: "Aturan untuk scope dan tanggal efektif tersebut sudah ada" },
+        { error: "Aturan untuk scope dan tanggal efektif tersebut sudah ada (pakai tanggal efektif lain)" },
         { status: 409 },
       );
     }
@@ -78,6 +99,13 @@ export async function POST(req: Request) {
       ${payload}::jsonb, ${parsed.data.sourceRef}, ${parsed.data.reason}, ${actor}::bigint
     )
   `;
-  await logAudit({ userId: g.session!.user.id, action: "update", entityType: "setting_value", entityId: String((rows[0] as { id: string }).id) });
+  await logAudit({
+    userId: g.session!.user.id,
+    action: "update",
+    entityType: "setting_value",
+    entityId: String((rows[0] as { id: string }).id),
+    valueBefore: closed.length ? { closed } : null,
+    valueAfter: { key: parsed.data.key, scopeType: parsed.data.scopeType, scopeId: scopeIdVal, value: parsed.data.value, effectiveFrom: parsed.data.effectiveFrom },
+  });
   return NextResponse.json(jsonSafe(rows[0]));
 }

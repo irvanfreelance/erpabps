@@ -1,7 +1,7 @@
 import type { SqlClient } from "@/lib/db";
 import { multiSessionRequiredMessage, sessionSchema } from "@/lib/hrd/attendance-sessions";
 import { resolveSetting } from "@/lib/hrd/settings";
-import { calculateLateMinutes, parseTimeToSeconds } from "@/lib/utils/date-wib";
+import { computeLateMinutes, locationShiftStarts } from "@/lib/hrd/late-minutes";
 
 export class CorrectionError extends Error {
   status: number;
@@ -70,23 +70,33 @@ function payableMinutes(clockInAt: string, clockOutAt: string | null) {
 
 /**
  * Telat mengikuti clock-in: dapur dan shift backup tidak dipotong,
- * mode "none" tidak dihitung, selain itu dibanding jam shift atau jam mulai office.
+ * selain itu dibanding jam shift atau jam mulai office (dicatat walau mode "none").
  */
 export function lateMinutesForCorrection(input: {
   employeeType: string | null;
   backup: boolean;
-  lateMode: unknown;
+  lateMode?: unknown;
   startTime: string | null;
   officeStart: string | null;
   clockInAt: string;
+  dayOff?: boolean;
+  altStarts?: string[];
 }) {
-  if (input.employeeType === "dapur" || input.backup || input.lateMode === "none") return 0;
-  let expected = input.startTime;
-  if (!expected && input.employeeType === "office") {
-    expected = input.officeStart || "08:00:00";
-  }
-  if (!expected) return 0;
-  return calculateLateMinutes(parseTimeToSeconds(wibClock(input.clockInAt)), parseTimeToSeconds(expected));
+  // lateMode tidak lagi membuat telat = 0: menit telat dicatat sebagai informasi,
+  // potongan diatur oleh attendance.late_deduction_mode saat payroll.
+  // Jam tanpa zona waktu dianggap jam WIB (sama seperti wibClock sebelumnya).
+  const hasZone = /([zZ]|[+-]\d{2}:?\d{2})$/.test(input.clockInAt);
+  const clockInAt = hasZone ? input.clockInAt : `${input.clockInAt.slice(0, 10)}T${wibClock(input.clockInAt)}+07:00`;
+  return computeLateMinutes({
+    employeeType: input.employeeType,
+    backup: input.backup,
+    sessionNo: 1,
+    startTime: input.startTime,
+    officeStart: input.officeStart,
+    clockInAt,
+    dayOff: input.dayOff,
+    altStarts: input.altStarts,
+  });
 }
 
 export async function saveAttendanceCorrections(
@@ -128,6 +138,8 @@ export async function saveAttendanceCorrections(
            sa.employee_id::text AS employee_id,
            to_char(sa.work_date, 'YYYY-MM-DD') AS work_date,
            st.shift_kind,
+           st.code,
+           sa.day_status,
            sa.is_backup,
            COALESCE(sa.start_time::text, st.start_time::text) AS start_time
     FROM shift_assignments sa
@@ -139,6 +151,8 @@ export async function saveAttendanceCorrections(
     employee_id: string;
     work_date: string;
     shift_kind: string | null;
+    code: string | null;
+    day_status: string | null;
     is_backup: boolean;
     start_time: string | null;
   }>;
@@ -184,6 +198,8 @@ export async function saveAttendanceCorrections(
             startTime: shift?.start_time ?? null,
             officeStart,
             clockInAt: row.clockInAt,
+            dayOff: shift ? shift.code === "OFF" || String(shift.day_status ?? "work").startsWith("off") : false,
+            altStarts: await locationShiftStarts(sql, emp.location_id, row.attendanceDate),
           });
     payload.push({
       employee_id: Number(row.employeeId),

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { guard, zodError } from "@/lib/api/guard";
 import { getDb } from "@/lib/db";
 import { logAudit } from "@/lib/db/audit";
+import { recalcLateMinutes } from "@/lib/hrd/late-minutes";
 import { ownEmployeeId, visibleEmployeeIds } from "@/lib/hrd/scope";
 import { jsonSafe } from "@/lib/utils/serialize";
 
@@ -122,6 +123,18 @@ export async function POST(req: Request) {
             updated_at = now()
           WHERE id = ${existing.target_assignment_id}::bigint
         `;
+        const swapDateRows = await sql`SELECT to_char(swap_date, 'YYYY-MM-DD') AS d FROM shift_swap_requests WHERE id = ${reqId}::bigint`;
+        const swapDate = (swapDateRows[0] as { d: string } | undefined)?.d;
+        if (swapDate) {
+          await recalcLateMinutes(
+            sql,
+            [
+              { employeeId: String(existing.requester_id), date: swapDate },
+              { employeeId: String(existing.target_employee_id), date: swapDate },
+            ],
+            { userId: g.session!.user.id },
+          );
+        }
       }
     }
 

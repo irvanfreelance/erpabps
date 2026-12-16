@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { SqlClient } from "@/lib/db";
 import { sessionSchema } from "@/lib/hrd/attendance-sessions";
-import { resolvePayrollSettings } from "@/lib/hrd/settings";
+import { computeLateMinutes } from "@/lib/hrd/late-minutes";
+import { resolvePayrollSettings, resolveSetting } from "@/lib/hrd/settings";
 
 type Emp = {
   id: string;
@@ -10,6 +11,7 @@ type Emp = {
   position_id: string | null;
   location_id: string | null;
   pay_group_id: string | null;
+  employee_type: string | null;
 };
 
 export async function calculateRun(sql: SqlClient, runId: string, actorId: string) {
@@ -33,7 +35,7 @@ export async function calculateRun(sql: SqlClient, runId: string, actorId: strin
   }
 
   const employees = (await sql`
-    SELECT id, hourly_rate, daily_rate, position_id, location_id, pay_group_id
+    SELECT id, hourly_rate, daily_rate, position_id, location_id, pay_group_id, employee_type
     FROM employees
     WHERE deleted_at IS NULL
       AND in_payroll = TRUE
@@ -100,11 +102,30 @@ export async function calculateRun(sql: SqlClient, runId: string, actorId: strin
     const att = (attSchema === "legacy"
       ? await sql`
           SELECT a.attendance_date, 1 AS session_no, a.late_minutes, a.payable_minutes, a.clock_in_at, a.clock_out_at,
-                 COALESCE(st.shift_kind, 'regular') AS shift_kind,
+                 COALESCE(st.shift_kind, 'regular') AS shift_kind, COALESCE(sa.is_backup, FALSE) AS is_backup,
+                 COALESCE(sa.start_time::text, st.start_time::text) AS shift_start,
+                 (st.code = 'OFF' OR COALESCE(sa.day_status, 'work') LIKE 'off%') AS day_off,
+                 (
+                   SELECT array_agg(DISTINCT COALESCE(y.start_time, t2.start_time)::text)
+                   FROM shift_assignments y
+                   JOIN shift_templates t2 ON t2.id = y.shift_template_id
+                   JOIN employees e2 ON e2.id = y.employee_id
+                   WHERE y.work_date = a.attendance_date
+                     AND e2.location_id = ${emp.location_id}::bigint
+                     AND t2.shift_kind = 'regular'
+                     AND t2.code <> 'OFF'
+                     AND COALESCE(y.day_status, 'work') NOT LIKE 'off%'
+                 ) AS alt_starts,
                  h.id AS holiday_id, h.name AS holiday_name, h.is_sunday,
                  EXTRACT(DOW FROM a.attendance_date) AS dow
           FROM attendances a
-          LEFT JOIN shift_assignments sa ON sa.id = a.shift_assignment_id
+          LEFT JOIN LATERAL (
+            SELECT x.start_time, x.shift_template_id, x.is_backup, x.day_status
+            FROM shift_assignments x
+            WHERE x.employee_id = a.employee_id AND x.work_date = a.attendance_date
+            ORDER BY x.id DESC
+            LIMIT 1
+          ) sa ON TRUE
           LEFT JOIN shift_templates st ON st.id = sa.shift_template_id
           LEFT JOIN holidays h ON h.holiday_date = a.attendance_date
           WHERE a.employee_id = ${emp.id}::bigint
@@ -112,11 +133,30 @@ export async function calculateRun(sql: SqlClient, runId: string, actorId: strin
         `
       : await sql`
           SELECT a.attendance_date, COALESCE(a.session_no, 1) AS session_no, a.late_minutes, a.payable_minutes, a.clock_in_at, a.clock_out_at,
-                 COALESCE(st.shift_kind, 'regular') AS shift_kind,
+                 COALESCE(st.shift_kind, 'regular') AS shift_kind, COALESCE(sa.is_backup, FALSE) AS is_backup,
+                 COALESCE(sa.start_time::text, st.start_time::text) AS shift_start,
+                 (st.code = 'OFF' OR COALESCE(sa.day_status, 'work') LIKE 'off%') AS day_off,
+                 (
+                   SELECT array_agg(DISTINCT COALESCE(y.start_time, t2.start_time)::text)
+                   FROM shift_assignments y
+                   JOIN shift_templates t2 ON t2.id = y.shift_template_id
+                   JOIN employees e2 ON e2.id = y.employee_id
+                   WHERE y.work_date = a.attendance_date
+                     AND e2.location_id = ${emp.location_id}::bigint
+                     AND t2.shift_kind = 'regular'
+                     AND t2.code <> 'OFF'
+                     AND COALESCE(y.day_status, 'work') NOT LIKE 'off%'
+                 ) AS alt_starts,
                  h.id AS holiday_id, h.name AS holiday_name, h.is_sunday,
                  EXTRACT(DOW FROM a.attendance_date) AS dow
           FROM attendances a
-          LEFT JOIN shift_assignments sa ON sa.id = a.shift_assignment_id
+          LEFT JOIN LATERAL (
+            SELECT x.start_time, x.shift_template_id, x.is_backup, x.day_status
+            FROM shift_assignments x
+            WHERE x.employee_id = a.employee_id AND x.work_date = a.attendance_date
+            ORDER BY x.id DESC
+            LIMIT 1
+          ) sa ON TRUE
           LEFT JOIN shift_templates st ON st.id = sa.shift_template_id
           LEFT JOIN holidays h ON h.holiday_date = a.attendance_date
           WHERE a.employee_id = ${emp.id}::bigint
@@ -129,6 +169,10 @@ export async function calculateRun(sql: SqlClient, runId: string, actorId: strin
       clock_in_at: string | null;
       clock_out_at: string | null;
       shift_kind: string;
+      is_backup: boolean;
+      shift_start: string | null;
+      day_off: boolean | null;
+      alt_starts: string[] | null;
       holiday_id: string | null;
       holiday_name: string | null;
       is_sunday: boolean | null;
@@ -136,6 +180,16 @@ export async function calculateRun(sql: SqlClient, runId: string, actorId: strin
     }[];
 
     const isDapurWeekly = run.pay_frequency === "weekly" && Number(emp.daily_rate ?? 0) > 0;
+    // Jam mulai office (tanpa jadwal shift) untuk menghitung telat karyawan office.
+    let officeStart: string | null = null;
+    if (emp.employee_type === "office") {
+      const office = await resolveSetting(sql, "office.work_start_time", periodEndIso, {
+        employeeId: emp.id,
+        positionId: emp.position_id,
+        locationId: emp.location_id,
+      });
+      officeStart = office.value == null ? null : String(office.value);
+    }
     let lateMinutes = 0;
     let payableMinutes = 0;
     let holidayWorkDays = 0;
@@ -167,9 +221,22 @@ export async function calculateRun(sql: SqlClient, runId: string, actorId: strin
       }
       current.minutes += minutes;
       const sessionNo = Number(row.session_no ?? 1);
-      const backup = row.shift_kind === "backup";
-      if (sessionNo <= 1) {
-        current.late += isDapurWeekly || backup || lateMode === "none" ? 0 : Number(row.late_minutes ?? 0);
+      const backup = row.shift_kind === "backup" || Boolean(row.is_backup);
+      if (sessionNo <= 1 && !isDapurWeekly) {
+        // Telat dihitung ulang dari jadwal yang berlaku sekarang (bukan nilai yang tersimpan saat clock-in),
+        // supaya perubahan jadwal setelah karyawan absen tidak membuat menit telat salah.
+        current.late += row.clock_in_at
+          ? computeLateMinutes({
+              employeeType: emp.employee_type,
+              backup,
+              sessionNo,
+              startTime: row.shift_start,
+              officeStart,
+              clockInAt: row.clock_in_at,
+              dayOff: Boolean(row.day_off),
+              altStarts: row.alt_starts,
+            })
+          : Number(row.late_minutes ?? 0);
       }
       if (row.clock_in_at || minutes > 0) current.attended = true;
       if (row.holiday_id) current.holiday = true;
@@ -328,11 +395,12 @@ export async function calculateRun(sql: SqlClient, runId: string, actorId: strin
         AND overtime_date BETWEEN ${periodStartIso}::date AND ${periodEndIso}::date
     `) as { id: string; overtime_date: string; duration_minutes: number; payable_hours: string; flat_rate: string }[];
 
+    const overtimeRate = Number(settings["overtime.hourly_rate"]) || 10000;
     let overtimeTotal = 0;
     let overtimeHours = 0;
     for (const ot of overtimes) {
       const hours = Number(ot.payable_hours) || Number(ot.duration_minutes) / 60;
-      const rate = Number(ot.flat_rate) || 25000;
+      const rate = Number(ot.flat_rate) || overtimeRate;
       const otAmount = Math.round(hours * rate);
       overtimeTotal += otAmount;
       overtimeHours += hours;

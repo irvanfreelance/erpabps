@@ -8,6 +8,7 @@ import { OUTLET_PAY_GROUP } from "@/lib/hrd/schedule";
 import { visibleEmployeeIds } from "@/lib/hrd/scope";
 import { jsonSafe } from "@/lib/utils/serialize";
 import { checkPermission } from "@/lib/auth/rbac";
+import { recalcLateMinutes } from "@/lib/hrd/late-minutes";
 
 const assignSchema = z.object({
   action: z.literal("assign").optional(),
@@ -230,6 +231,14 @@ export async function POST(req: Request) {
       entityType: "shift_assignment",
       entityId: newId,
     });
+    await recalcLateMinutes(
+      sql,
+      [
+        { employeeId: d.fromEmployeeId, date: d.fromDate },
+        { employeeId: d.toEmployeeId, date: d.toDate },
+      ],
+      { userId: g.session!.user.id },
+    );
     return NextResponse.json(jsonSafe({ ok: true, id: newId }));
   }
 
@@ -258,6 +267,7 @@ export async function POST(req: Request) {
     notes: d.notes ?? null,
   });
   await logAudit({ userId: g.session!.user.id, action: "create", entityType: "shift_assignment", entityId: id });
+  await recalcLateMinutes(sql, [{ employeeId: d.employeeId, date: d.workDate }], { userId: g.session!.user.id });
   return NextResponse.json(jsonSafe({ id }));
 }
 
@@ -281,5 +291,6 @@ export async function DELETE(req: Request) {
   if (id) {
     await logAudit({ userId: g.session!.user.id, action: "delete", entityType: "shift_assignment", entityId: id });
   }
+  await recalcLateMinutes(sql, [{ employeeId, date: workDate }], { userId: g.session!.user.id });
   return NextResponse.json({ ok: true, id });
 }

@@ -13,7 +13,8 @@ import {
 } from "@/lib/hrd/attendance-sessions";
 import { ownEmployeeId, visibleEmployeeIds } from "@/lib/hrd/scope";
 import { resolveSetting } from "@/lib/hrd/settings";
-import { calculateLateMinutes, getWibParts, parseTimeToSeconds } from "@/lib/utils/date-wib";
+import { computeLateMinutes, locationShiftStarts } from "@/lib/hrd/late-minutes";
+import { getWibParts } from "@/lib/utils/date-wib";
 import { calculateDistanceMeter } from "@/lib/utils/geo";
 import { jsonSafe } from "@/lib/utils/serialize";
 
@@ -303,39 +304,48 @@ export async function POST(req: Request) {
   });
 
   const assignment = await sql`
-    SELECT sa.id, st.shift_kind, COALESCE(sa.start_time, st.start_time) AS start_time
+    SELECT sa.id, st.shift_kind, st.code, sa.day_status, sa.is_backup,
+           COALESCE(sa.start_time, st.start_time)::text AS start_time
     FROM shift_assignments sa
     JOIN shift_templates st ON st.id = sa.shift_template_id
     WHERE sa.employee_id = ${empId}::bigint AND sa.work_date = ${today}::date
+    ORDER BY sa.id DESC
     LIMIT 1
   `;
-  const asg = assignment[0] as { id: string; shift_kind: string; start_time: string | null } | undefined;
-  const backup = asg?.shift_kind === "backup";
+  const asg = assignment[0] as
+    | { id: string; shift_kind: string; code: string; day_status: string | null; is_backup: boolean | null; start_time: string | null }
+    | undefined;
+  const backup = asg?.shift_kind === "backup" || Boolean(asg?.is_backup);
 
-  // Hitung keterlambatan zona waktu Asia/Jakarta (WIB):
-  // Untuk crew dapur (employee_type = 'dapur'): lateMinutes selalu 0
-  // Untuk shift backup: lateMinutes selalu 0
-  // Untuk non-dapur (outlet & office): dihitung per menit sejak menit ke-1 setelah jam mulai kerja
-  // Contoh: tepat 08:00:00 tidak telat, lewat 08:00:01 s.d 08:01:00 telat 1 menit
+  // Hitung keterlambatan zona waktu Asia/Jakarta (WIB), lihat computeLateMinutes:
+  // dapur, shift backup, hari OFF dan sesi ke-2 tidak telat; per menit sejak menit ke-1 setelah jam mulai.
+  // Kalau masuk di jam shift lain yang berjalan di outlet hari itu (selisih > 3 jam dari jadwal),
+  // telat dihitung terhadap shift terdekat tersebut.
   let lateMinutes = 0;
-  const scheduledSession = sessionNo <= 1;
-  if (scheduledSession && emp.employee_type !== "dapur" && !backup && lateMode.value !== "none") {
-    let expectedStart = asg?.start_time;
-    if (!expectedStart && emp.employee_type === "office") {
+  if (sessionNo <= 1 && emp.employee_type !== "dapur" && !backup) {
+    let officeStart: string | null = null;
+    if (!asg?.start_time && emp.employee_type === "office") {
       const officeStartSetting = await resolveSetting(sql, "office.work_start_time", today, {
         employeeId: emp.id,
         positionId: emp.position_id,
         locationId: emp.location_id,
       });
-      expectedStart = String(officeStartSetting.value || "08:00:00");
+      officeStart = String(officeStartSetting.value || "08:00:00");
     }
-    if (expectedStart) {
-      const targetSeconds = parseTimeToSeconds(expectedStart);
-      lateMinutes = calculateLateMinutes(wib.totalSeconds, targetSeconds);
-    }
+    lateMinutes = computeLateMinutes({
+      employeeType: emp.employee_type,
+      backup,
+      sessionNo,
+      startTime: asg?.start_time ?? null,
+      officeStart,
+      clockInAt: nowIso,
+      dayOff: asg ? asg.code === "OFF" || String(asg.day_status ?? "work").startsWith("off") : false,
+      altStarts: await locationShiftStarts(sql, emp.location_id, today),
+    });
   }
 
-  if (parsed.data.kind === "in" && lateMinutes > 0 && !parsed.data.lateReason?.trim()) {
+  // Telat tetap dicatat sebagai informasi; alasan hanya wajib bila telat dipotong (mode bukan "none").
+  if (parsed.data.kind === "in" && lateMinutes > 0 && lateMode.value !== "none" && !parsed.data.lateReason?.trim()) {
     return NextResponse.json(
       { error: "Anda terlambat. Wajib mengisi keterangan alasan keterlambatan.", isLate: true, lateMinutes },
       { status: 400 },

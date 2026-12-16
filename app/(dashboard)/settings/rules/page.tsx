@@ -4,6 +4,7 @@ import { GET as list } from "@/app/api/settings/route";
 import { RuleForm } from "@/components/hrd/rule-form";
 import { RulesTables } from "@/components/hrd/rules-tables";
 import { fromRoute } from "@/lib/api/from-route";
+import { unwrap } from "@/lib/hrd/settings";
 
 export const metadata = { title: "Aturan" };
 
@@ -14,14 +15,14 @@ export default async function Page() {
 
   const { definitions, values } = await fromRoute<{
     definitions: { id: string; key: string; label: string; default_value: unknown; is_locked: boolean }[];
-    values: { id: string; key: string; scope_type: string; value: unknown; source_ref: string; reason: string }[];
+    values: { id: string; key: string; scope_type: string; scope_id: string | null; value: unknown; source_ref: string; reason: string }[];
   }>(await list());
-  const fmtVal = (v: unknown) => {
-    if (v && typeof v === "object" && "v" in v) return String((v as { v: unknown }).v);
+  const fmtVal = (raw: unknown) => {
+    const v = unwrap(raw);
     return typeof v === "string" ? v : JSON.stringify(v);
   };
   const defRows = definitions.map((d) => ({ ...d, default_display: fmtVal(d.default_value) }));
-  const valRows = values.map((v) => ({ ...v, value_display: fmtVal(v.value) }));
+  const valRows = values.map((v) => ({ ...v, scope_id: v.scope_id == null ? null : String(v.scope_id), value_display: fmtVal(v.value) }));
 
   return (
     <div>

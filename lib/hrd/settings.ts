@@ -54,9 +54,17 @@ export async function resolveSetting(
   return { key, value: unwrap(def.default_value), scope_type: "definition", source_ref: null };
 }
 
-function unwrap(raw: unknown) {
-  if (raw && typeof raw === "object" && "v" in (raw as object)) return (raw as { v: unknown }).v;
-  return raw;
+/** Nilai disimpan sebagai {"v": ...}. Nilai lama dari UI aturan bisa terbungkus dua kali ({"v":{"v":...}}). */
+export function unwrap(raw: unknown): unknown {
+  let value = raw;
+  for (let i = 0; i < 5; i += 1) {
+    if (value && typeof value === "object" && !Array.isArray(value) && "v" in (value as object)) {
+      value = (value as { v: unknown }).v;
+    } else {
+      break;
+    }
+  }
+  return value;
 }
 
 export async function resolvePayrollSettings(
@@ -69,6 +77,9 @@ export async function resolvePayrollSettings(
     "attendance.late_deduction_rate",
     "weekly.total_hours_basis",
     "period.monthly_payday_day",
+    "overtime.hourly_rate",
+    "dapur.overtime_hourly_rate",
+    "holiday.work_bonus_rate",
   ];
   const out: Record<string, unknown> = {};
   for (const key of keys) {
