@@ -4,37 +4,47 @@ import { Printer } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 
-/** Toolbar cetak: isi nama penandatangan, kota, lalu cetak / simpan PDF dari browser. */
+const FIELDS: { key: string; label: string; placeholder?: string; def?: string; width?: string }[] = [
+  { key: "nomor", label: "No. surat", placeholder: "otomatis" },
+  { key: "signer", label: "Penandatangan (Pihak 1)", placeholder: "Nama HR / pemilik" },
+  { key: "signerTitle", label: "Jabatan", def: "Human Resources" },
+  { key: "city", label: "Kota", def: "Cimahi" },
+  { key: "birthPlace", label: "Tempat lahir karyawan", placeholder: "mis. Bandung" },
+  { key: "hari", label: "Hari kerja", placeholder: "mis. Senin - Sabtu" },
+  { key: "jam", label: "Jam kerja", placeholder: "mis. 07.00 - 15.00" },
+];
+
+/** Toolbar cetak: lengkapi isian surat, terapkan, lalu cetak / simpan PDF dari browser. */
 export function PrintToolbar() {
   const router = useRouter();
   const sp = useSearchParams();
-  const [signer, setSigner] = useState(sp.get("signer") ?? "");
-  const [signerTitle, setSignerTitle] = useState(sp.get("signerTitle") ?? "HRD");
-  const [city, setCity] = useState(sp.get("city") ?? "Bandung");
+  const [vals, setVals] = useState<Record<string, string>>(() =>
+    Object.fromEntries(FIELDS.map((f) => [f.key, sp.get(f.key) ?? f.def ?? ""])),
+  );
 
   function apply() {
     const q = new URLSearchParams();
-    if (signer.trim()) q.set("signer", signer.trim());
-    if (signerTitle.trim()) q.set("signerTitle", signerTitle.trim());
-    if (city.trim()) q.set("city", city.trim());
-    router.replace(`?${q.toString()}`);
+    for (const f of FIELDS) {
+      const v = (vals[f.key] ?? "").trim();
+      if (v) q.set(f.key, v);
+    }
+    router.replace("?" + q.toString());
   }
 
   const input = "min-h-9 rounded border border-gray-300 px-2 text-sm";
   return (
     <div className="sticky top-0 z-10 flex flex-wrap items-end gap-2 border-b bg-white px-4 py-2 print:hidden">
-      <label className="flex flex-col text-xs text-gray-600">
-        Penandatangan
-        <input className={input} value={signer} onChange={(e) => setSigner(e.target.value)} placeholder="Nama HRD / pemilik" />
-      </label>
-      <label className="flex flex-col text-xs text-gray-600">
-        Jabatan
-        <input className={input} value={signerTitle} onChange={(e) => setSignerTitle(e.target.value)} />
-      </label>
-      <label className="flex flex-col text-xs text-gray-600">
-        Kota
-        <input className={input} value={city} onChange={(e) => setCity(e.target.value)} />
-      </label>
+      {FIELDS.map((f) => (
+        <label key={f.key} className="flex flex-col text-xs text-gray-600">
+          {f.label}
+          <input
+            className={input}
+            value={vals[f.key] ?? ""}
+            placeholder={f.placeholder}
+            onChange={(e) => setVals((s) => ({ ...s, [f.key]: e.target.value }))}
+          />
+        </label>
+      ))}
       <button type="button" onClick={apply} className="min-h-9 rounded border border-gray-300 px-3 text-sm">
         Terapkan
       </button>
